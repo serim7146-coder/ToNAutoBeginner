@@ -121,7 +121,7 @@ class TestDropOnDeathOrLife(_Case):
         self.assertEqual(ex._osc.sent, [], "落とさない")
 
     def test_off_not_private_or_no_osc_does_not_drop(self):
-        for kwargs, setting, reason in (({"itype": config.INSTANCE_PUBLIC}, True, "private でも干し芋・焼き芋でもない"),
+        for kwargs, setting, reason in (({"itype": config.INSTANCE_PUBLIC}, True, "private・干し芋・焼き芋・実績集会のどれでもない"),
                                         ({"osc": False}, True, "OSC が使えない窓"),
                                         ({}, False, None)):
             SharedState.set_continue_drop_item(setting)
@@ -181,20 +181,21 @@ class TestDropOnDeathOrLife(_Case):
         self.assertTrue(any("OSC が使えない窓" in m for m in self.written), self.written)
 
     def test_other_instances_do_not_drop(self):
-        """公開・実績・アイテム集会・その他のグループ（など）は落とさない。理由は debug.log に出る"""
-        for itype in (config.INSTANCE_PUBLIC, config.INSTANCE_ACHIEVEMENT, config.INSTANCE_OTHER_GROUP):
+        """公開・その他のグループ（など）は落とさない。理由は debug.log に出る（実績・アイテム集会は 2026-11-20 から落とす）"""
+        for itype in (config.INSTANCE_PUBLIC, config.INSTANCE_OTHER_GROUP):
             for line in (DIED, LIVED):
                 self.written.clear()
                 monitor = self._monitor(itype=itype)
                 monitor._process(line)
                 self.assertEqual(self.osc.sent, [], itype)
                 self.assertFalse(any("アイテムを落としました" in m for m in monitor.logs), itype)
-                self.assertTrue(any("private でも干し芋・焼き芋でもない" in m for m in self.written), (itype, self.written))
+                self.assertTrue(any("private・干し芋・焼き芋・実績集会のどれでもない" in m for m in self.written), (itype, self.written))
 
-    def test_the_drop_instances_are_private_like_plus_hoshiimo_and_yakiimo(self):
+    def test_the_drop_instances_are_private_like_plus_hoshiimo_yakiimo_and_achievement(self):
         self.assertEqual(config.DROP_ITEM_INSTANCES,
-                         config.PRIVATE_LIKE_INSTANCES | {config.INSTANCE_HOSHIIMO, config.INSTANCE_YAKIIMO})
-        self.assertNotIn(config.INSTANCE_ACHIEVEMENT, config.DROP_ITEM_INSTANCES)
+                         config.PRIVATE_LIKE_INSTANCES | {config.INSTANCE_HOSHIIMO, config.INSTANCE_YAKIIMO,
+                                                          config.INSTANCE_ACHIEVEMENT})
+        self.assertNotIn(config.INSTANCE_ACHIEVEMENT, config.PRIVATE_LIKE_INSTANCES, "can_operate は変えない")
         self.assertNotIn(config.INSTANCE_HOSHIIMO, config.PRIVATE_LIKE_INSTANCES, "can_operate は変えない")
 
     def test_a_late_drop_after_the_next_round_started_is_skipped(self):

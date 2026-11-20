@@ -290,7 +290,7 @@ class TestOperationsOnlyInPrivate(unittest.TestCase):
             if next(ticks) > config.OPEN_SPECIAL_ROUND_INTERVAL_SEC * 2 + 1:
                 st.in_round = False
         with patch.object(ActionExecutor.time, "sleep", side_effect=sleep), \
-             patch.object(self.ex, "move") as move:
+             patch.object(self.ex, "move_for_afk") as move:
             self.ex.do_open_special_round_loop()
             self.ex.do_open_special_round_loop(glorbo=True)
         move.assert_not_called()

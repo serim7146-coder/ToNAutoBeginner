@@ -3954,7 +3954,7 @@ class TestOpenSpecialAfterUnlock(unittest.TestCase):
                     st.in_round = False
             st.in_round = True
             with patch.object(ActionExecutor.time, "sleep", side_effect=sleep), \
-                 patch.object(ex, "move", side_effect=lambda *a: moves.append(a)):
+                 patch.object(ex, "move_for_afk", side_effect=lambda *a: moves.append(a)):
                 ex.do_open_special_round_loop()
             self.assertEqual(len(moves), expected, after_unlock)
 
@@ -4177,7 +4177,7 @@ class TestAfkWinsWindow(unittest.TestCase):
             if next(ticks) > config.OPEN_SPECIAL_ROUND_INTERVAL_SEC + 1:
                 st.in_round = False
         with patch.object(ActionExecutor.time, "sleep", side_effect=sleep), \
-             patch.object(ex, "move", side_effect=lambda *a: moves.append(a)):
+             patch.object(ex, "move_for_afk", side_effect=lambda *a: moves.append(a)):
             ex.do_open_special_round_loop()
         return len(moves)
 

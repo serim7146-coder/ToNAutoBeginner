@@ -14,16 +14,16 @@ def _clock():
 
 
 class _Afk(unittest.TestCase):
-    def _watch(self, private=True, speed=None, end_at=150.0, setup=None, script=()):
+    def _watch(self, private=True, speed=None, end_at=150.0, setup=None, script=(), itype=None):
         """見張りを偽の時計で回す。end_at 秒でラウンドが終わる。script: [(秒, st を変える関数)]"""
-        st = WindowState(instance_type=config.INSTANCE_PRIVATE if private else config.INSTANCE_PUBLIC,
+        st = WindowState(instance_type=itype or (config.INSTANCE_PRIVATE if private else config.INSTANCE_PUBLIC),
                          window_idx=3, round_seq=8, in_round=True)
         cfg = WindowConfig(hwnd=0x30, osc_port=9000, voice_afk="afk.mp3")
         logs = []
         ex = ActionExecutor.ActionExecutor(cfg, st, lambda: True, logs.append)
         ex._osc = MagicMock()
         moves = []
-        ex.move = lambda d, sec: moves.append((now[0] - start, d, sec))
+        ex.move_for_afk = lambda d, sec: moves.append((now[0] - start, d, sec))
         if speed is None:
             speed = lambda _t: 0.0                      # 0 を受けたまま（止まっている。FG: 受けていない窓は鳴らさない）
         if speed != "none":

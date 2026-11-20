@@ -114,6 +114,7 @@ class ActionExecutor:
         self._skip_wake = threading.Event()   # 自爆: 死亡・リスポーン・自爆キャンセル・ツール停止
         self._stop_wake = threading.Event()   # ジャンプ: ツール停止（_stopped の写し）
         self._move_wake = threading.Event()   # 移動: ツール停止・private でなくなった（_move_stopped の写し）
+        self._afk_move_wake = threading.Event()   # AFK 回避の歩き: ツール停止・歩いてよい種類でなくなった（_afk_move_stopped の写し）
         self._chase_lock = threading.Lock()
         self._chase_dir = None            # 回っている向き（"cw" / "ccw"）。止まっていれば None
         self._chase_stop = None           # 送り直しのスレッドを止める合図
@@ -361,7 +362,8 @@ class ActionExecutor:
         条件が変わりうる所（監視の開始・停止・インスタンス移動・ワールド移動）から呼ぶ。
         立てっぱなしにしない（private に戻ったら下ろす）"""
         for event, blocked in ((self._stop_wake, self._stopped()),
-                               (self._move_wake, self._move_stopped())):
+                               (self._move_wake, self._move_stopped()),
+                               (self._afk_move_wake, self._afk_move_stopped())):
             if blocked:
                 event.set()
             else:
@@ -374,6 +376,16 @@ class ActionExecutor:
     def _move_stopped(self) -> bool:
         """移動を押している最中にやめるか。止めた・private でなくなった（自爆は見ない）"""
         return self._stopped() or not self.can_operate()
+
+    def can_afk_move(self) -> bool:
+        """AFK 回避の歩きを送ってよいか（config.AFK_MOVE_INSTANCES: private 相当＋実績・アイテム集会。
+        依頼者 2026-11-20）。can_operate より広い。AFK 回避の歩き（do_afk_watch の微移動・DTM/Waldo と Glorbo の
+        AFK 解除ループ）以外の操作はこれを見ない"""
+        return self._st.in_ton_world and self._st.instance_type in config.AFK_MOVE_INSTANCES
+
+    def _afk_move_stopped(self) -> bool:
+        """AFK 回避の歩きを押している最中にやめるか。止めた・歩いてよい種類でなくなった"""
+        return self._stopped() or not self.can_afk_move()
 
     def _trace(self, msg: str):
         """debug.log へ（公開ログには出さない）。窓の番号を付ける"""
@@ -396,6 +408,21 @@ class ActionExecutor:
         if not self.can_operate():
             self._trace(f"[操作] 移動 {direction} しません（private でない）")
             return False
+        return self._send_move(direction, seconds, self._move_stopped, self._move_wake)
+
+    def move_for_afk(self, direction: str, seconds: float):
+        """AFK 回避の歩き。送り方は move と同じ（OSC、使えない窓は背面のキー）。送ってよいかだけ違い、
+        can_operate ではなく can_afk_move（config.AFK_MOVE_INSTANCES。実績・アイテム集会でも送る）を見る。
+        押している最中にやめる条件・起こす合図も同じ種類（_afk_move_stopped・_afk_move_wake）"""
+        if seconds <= 0:
+            return
+        if not self.can_afk_move():
+            self._trace(f"[操作] AFK 回避の移動 {direction} しません（歩いてよい種類のインスタンスでない）")
+            return False
+        return self._send_move(direction, seconds, self._afk_move_stopped, self._afk_move_wake)
+
+    def _send_move(self, direction: str, seconds: float, stop, wake):
+        """move・move_for_afk の送り方（OSC、使えない窓は背面のキー）。送ってよいかは呼ぶ側が見る"""
         self._trace(f"[操作] 移動 {direction} {seconds:.2f}秒（{'OSC' if self._osc is not None else 'キー'}）")
         if self._osc is not None:
             address = {"forward": "/input/MoveForward",
@@ -403,14 +430,12 @@ class ActionExecutor:
                        "left": "/input/MoveLeft",
                        "right": "/input/MoveRight"}.get(direction)
             if address:
-                ok = self._osc.press(address, seconds,
-                                     stop=self._move_stopped, wake=self._move_wake)
+                ok = self._osc.press(address, seconds, stop=stop, wake=wake)
                 self._osc.stop_all(repeat=1)
                 return ok is not False
         key = {"forward": "w", "back": "s", "left": "a", "right": "d"}.get(direction)
         if key and not WindowOperator.hold_key_background(
-                self._cfg.hwnd, key, seconds,
-                stop=self._move_stopped, wake=self._move_wake):
+                self._cfg.hwnd, key, seconds, stop=stop, wake=wake):
             self._log("⚠ 移動キーを送れませんでした（窓が最小化されている等）")
             return False
         return True
@@ -3096,11 +3121,11 @@ class ActionExecutor:
         self._press_drop(head, f"{why}ので、アイテムを落としました")
 
     def _press_drop(self, head: str, message: str):
-        """/input/DropRight を押して離す。OSC の窓で、private 相当・干し芋・焼き芋のときだけ
-        （config.DROP_ITEM_INSTANCES。HF）。持っているかは見ない。押している最中にやめるのはマクロを止めたときだけ
-        （干し芋・焼き芋は can_operate が偽なので、_move_stopped だと押した直後に離してしまう）"""
+        """/input/DropRight を押して離す。OSC の窓で、private 相当・干し芋・焼き芋・実績・アイテム集会のときだけ
+        （config.DROP_ITEM_INSTANCES。HF・依頼者 2026-11-20）。持っているかは見ない。押している最中にやめるのはマクロを止めたときだけ
+        （干し芋・焼き芋・実績・アイテム集会は can_operate が偽なので、_move_stopped だと押した直後に離してしまう）"""
         if self._osc is None or self._st.instance_type not in config.DROP_ITEM_INSTANCES:
-            DebugLog.write(f"{head} アイテムを落としません（{'OSC が使えない窓' if self._osc is None else 'private でも干し芋・焼き芋でもない'}）")
+            DebugLog.write(f"{head} アイテムを落としません（{'OSC が使えない窓' if self._osc is None else 'private・干し芋・焼き芋・実績集会のどれでもない'}）")
             return
         self._osc.press("/input/DropRight", config.CONTINUE_DROP_PRESS_SEC, stop=self._stopped)
         DebugLog.write(f"{head} /input/DropRight を押して離しました")
@@ -3418,8 +3443,8 @@ class ActionExecutor:
 
     def do_afk_watch(self, round_seq: int):
         """ツールが自爆しないラウンドの AFK 回避（EZ。依頼者 2026-10-15）。生きている間、速さ（OSC の受信。ツールが
-        動かした分も動いたに数える）が AFK_MOVING_SPEED 未満のまま AFK_STILL_SEC たったら、private の窓は微移動
-        （DTM/Waldo の AFK 解除ループと同じ動かし方）、それ以外は警告音。どちらの後も数え直す。速さを一度も
+        動かした分も動いたに数える）が AFK_MOVING_SPEED 未満のまま AFK_STILL_SEC たったら、private 相当・実績・アイテム集会
+        の窓（config.AFK_MOVE_INSTANCES）は微移動（DTM/Waldo の AFK 解除ループと同じ動かし方）、それ以外は警告音。どちらの後も数え直す。速さを一度も
         受けていない窓は鳴らさない・動かさない（FG）。死んだ・ラウンドが終わった・止めた → やめる"""
         st = self._st
         still_since = last_check = time.time()
@@ -3450,8 +3475,8 @@ class ActionExecutor:
                 # 動かさない（FG: 依頼者の判断 A。0 が届いた後に何も来ないのは止まっているのと同じなので、そちらは鳴らす）
                 DebugLog.write(f"[操作] [窓{st.window_idx}] AFK 回避: 速度を受けていません → 鳴らしません・動かしません")
                 continue
-            if self.can_operate():
-                self.move("forward", config.OPERATOR_WAIT_SEC)
+            if self.can_afk_move():
+                self.move_for_afk("forward", config.OPERATOR_WAIT_SEC)
                 self._log(f"AFK 回避: {config.AFK_STILL_SEC:.0f} 秒動いていません → 微移動")
             else:
                 PlaySound.play_sound(getattr(self._cfg, "voice_afk", ""), kind="afk")
@@ -3493,10 +3518,10 @@ class ActionExecutor:
             elapsed = 0.0
             if _should_stop():
                 break
-            if not self.can_operate():
-                continue            # private でなければ送らない（ループは条件どおりに終わる）
+            if not self.can_afk_move():
+                continue            # 歩いてよい種類（AFK_MOVE_INSTANCES）でなければ送らない（ループは条件どおりに終わる）
             # OSCでも背面キーでもフォーカス不要。他窓の操作を妨げない
-            self.move("forward", config.OPERATOR_WAIT_SEC)
+            self.move_for_afk("forward", config.OPERATOR_WAIT_SEC)
             self._log("移動キー送信（ジャンプ代替）")
 
         self._log("AFK解除ループ終了")

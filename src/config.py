@@ -609,7 +609,7 @@ YAKIIMO_GROUP_ID  = "grp_005eab93-0bee-4493-9973-252f9ed51461"
 # （GroupRound.GROUP_INSTANCES に入れると自爆が走る）
 EMERALD_CITY_GROUP_ID = "grp_8f8ace13-018b-47e6-a0f3-885831fd9bc8"
 SEER_GROUP_ID = "grp_71fee430-5156-41e0-9623-e36860058af8"
-# 実績・アイテム集会（GT）。Group+・グループオンリーだけ INSTANCE_ACHIEVEMENT（判定・音声・統計＋自動自爆だけ）
+# 実績・アイテム集会（GT）。Group+・グループオンリーだけ INSTANCE_ACHIEVEMENT（判定・音声・統計＋自動自爆・アイテムを落とす・AFK 回避の歩き）
 ACHIEVEMENT_GROUP_ID = "grp_4066ddbc-28e6-4e02-9148-2d5d912f9a4a"
 # private とすべて同じに扱うインスタンス（FD: Seer's Apostle の「グループ（メンバーのみ）」。依頼者 2026-10-15）。
 # 操作（can_operate）・ラウンドの判断・霧の看破。Seer's Apostle でもグループ+・公開・分からないは
@@ -617,11 +617,15 @@ ACHIEVEMENT_GROUP_ID = "grp_4066ddbc-28e6-4e02-9148-2d5d912f9a4a"
 PRIVATE_LIKE_INSTANCES = frozenset({INSTANCE_PRIVATE, INSTANCE_SEER})
 # 判定（続行リスト・続行表・ラウンド指定・Glorbo・Sabotage・自動自爆）を private と同じに通すインスタンス（GT）。
 # PRIVATE_LIKE_INSTANCES に実績・アイテム集会を足したもの。実操作（Begin・入室・アイテム取得・Run リスポーン・
-# チェイス・放置モード・AFK 回避の移動・窓を戻す）と霧の看破は PRIVATE_LIKE_INSTANCES のまま
+# チェイス・放置モード・窓を戻す）と霧の看破は PRIVATE_LIKE_INSTANCES のまま。AFK 回避の歩きは AFK_MOVE_INSTANCES
 JUDGE_LIKE_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_ACHIEVEMENT})
-# 「アイテムを落とす」（死亡・生存で 1 回）を送るインスタンス（HF。依頼者 2026-11-02）: private 相当＋干し芋・焼き芋。
+# AFK 回避の歩き（do_afk_watch の微移動・DTM/Waldo と Glorbo の AFK 解除ループ）を送るインスタンス
+# （依頼者 2026-11-20: 実績・アイテム集会でも AFK 回避の歩きをする）: private 相当＋実績・アイテム集会。
 # 他の実操作は PRIVATE_LIKE_INSTANCES のまま
-DROP_ITEM_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_HOSHIIMO, INSTANCE_YAKIIMO})
+AFK_MOVE_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_ACHIEVEMENT})
+# 「アイテムを落とす」（死亡・生存で 1 回）を送るインスタンス（HF。依頼者 2026-11-02・実績・アイテム集会は 2026-11-20）:
+# private 相当＋干し芋・焼き芋＋実績・アイテム集会。他の実操作は PRIVATE_LIKE_INSTANCES のまま
+DROP_ITEM_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_HOSHIIMO, INSTANCE_YAKIIMO, INSTANCE_ACHIEVEMENT})
 
 
 # ── Variant判定待ち ──
