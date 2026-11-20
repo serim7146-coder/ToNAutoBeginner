@@ -274,7 +274,7 @@ class TestTheAfkWatchStopsAtTheRespawn(_Case):
         ex = monitor._action
         st = monitor.st
         moves = []
-        ex.move = lambda d, sec: moves.append((now[0] - start, d, sec))
+        ex.move_for_afk = lambda d, sec: moves.append((now[0] - start, d, sec))
         clock, now = _clock()
         start = now[0]
         ex._receiver = type("R", (), {"speed": property(lambda _s: 0.0),
@@ -328,7 +328,7 @@ class TestTheAfkLoopsStopAtTheRespawn(_Case):
                 st.in_round = False       # 止まらなかったときの保険
 
         with patch.object(ActionExecutor.time, "sleep", side_effect=nap), \
-             patch.object(ex, "move") as move:
+             patch.object(ex, "move_for_afk") as move:
             ex.do_open_special_round_loop(glorbo=glorbo)
         return move.call_count, len(naps)
 
@@ -423,7 +423,7 @@ class TestNoAfkLoopAfterDeath(_Case):
                 st.is_open_special_round_round = not glorbo
                 st.glorbo_afk = glorbo
                 st.died_this_round = True          # 印だけ立てる（死亡の後始末は通さない）
-                with patch.object(ActionExecutor.time, "sleep") as sleep, patch.object(ex, "move") as move:
+                with patch.object(ActionExecutor.time, "sleep") as sleep, patch.object(ex, "move_for_afk") as move:
                     ex.do_open_special_round_loop(glorbo=glorbo)
                 sleep.assert_not_called()
                 move.assert_not_called()

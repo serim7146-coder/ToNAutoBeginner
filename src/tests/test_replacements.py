@@ -1387,7 +1387,7 @@ class TestGlorboAfkLoop(unittest.TestCase):
                 st.in_round = False
 
         with patch.object(ActionExecutor.time, "sleep", side_effect=nap), \
-             patch.object(ex, "move") as move:
+             patch.object(ex, "move_for_afk") as move:
             ex.do_open_special_round_loop(glorbo=glorbo)
         return move, naps
 

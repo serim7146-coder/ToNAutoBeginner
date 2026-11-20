@@ -3598,7 +3598,7 @@ class LogMonitor:
             if not self._hands_free():          # 放置中は録らない
                 Recorder.on_continue_start(self.window_idx)
             self._log("⏸ 続行ラウンド中 → ほかの窓のフリーズ開始")
-        if not st.glorbo_afk and st.instance_type != config.INSTANCE_ACHIEVEMENT:   # 実績・アイテム集会は移動しない（GT）
+        if not st.glorbo_afk:
             if st.died_this_round:
                 # 死亡・リスポーンの後は動かない（依頼者 2026-11-19）。猫で生き返った後は died_this_round が戻るので回す
                 self._log(NO_AFK_LOOP_AFTER_DEATH)
@@ -3610,7 +3610,7 @@ class LogMonitor:
     # ── 通常判定（続行リスト照合） ──────────────
     def _decide_with_keep_on_set(self, round_type: str, plan: tuple | None = None):
         st = self.st
-        is_private = st.instance_type in config.PRIVATE_LIKE_INSTANCES      # 実操作（3クラの AFK 解除）を許す種類
+        is_afk_move = st.instance_type in config.AFK_MOVE_INSTANCES         # 3クラの AFK 解除（歩き）を許す種類
         is_judge = st.instance_type in config.JUDGE_LIKE_INSTANCES          # 判定と自爆だけ通す種類
         is_group = st.instance_type in GroupRound.GROUP_INSTANCES
 
@@ -3646,7 +3646,7 @@ class LogMonitor:
                 if not self._hands_free():
                     Recorder.on_continue_start(self.window_idx)
                 self._log("⏸ 続行ラウンド中 → ほかの窓のフリーズ開始")
-            if (is_open_special_round_target and is_private
+            if (is_open_special_round_target and is_afk_move
                     and RoundDecision.open_special_active(st.open_special_round_wins,
                                                           self._afk_target())):
                 if st.died_this_round:
@@ -3656,8 +3656,8 @@ class LogMonitor:
                     st.is_open_special_round_round = True
                     self._log(f"{self._unlock_target()}クラ解放ラウンド開始（勝利数: {st.open_special_round_wins}/{self._unlock_target()}）")
                     self._start_daemon(self._action.do_open_special_round_loop)
-            elif is_open_special_round_target and not is_private:
-                self._log("DTM/WaldoラウンドだがAFK解除はprivateのみ")
+            elif is_open_special_round_target and not is_afk_move:
+                self._log("DTM/WaldoラウンドだがAFK解除はprivate・実績集会のみ")
             elif is_open_special_round_target:
                 self._log(f"DTM/Waldoラウンドだが{self._unlock_target()}勝達成済み→AFK解除なし")
         else:
