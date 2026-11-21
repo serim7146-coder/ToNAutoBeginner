@@ -2260,6 +2260,13 @@ class ActionExecutor:
             self._log(f"⚠ アイテム取得: {why} → やめます")
         return "ok" if outcome == "equipped" else outcome
 
+    def _equipped_since(self, equip_seq: int) -> bool:
+        """待ち・向きの直しを始めてから、アイテムを装備したか（Equipping の行が来て、今アイテムを持っている）。
+        item_id だけで見ない: Randomizer の差し替えなど、ロストの案内が要るのに item_id が残る回があるため。
+        装備待ちが外れている（これまでの見方）か、待つ間に装備の行が来ていれば装備済み"""
+        st = self._st
+        return bool(st.item_id) and (not st.waiting_for_equip or st.equip_seen_seq != equip_seq)
+
     def fetch_after_round_without_begin(self, round_seq: int):
         """ツールが Begin を押さない回（自動 Begin OFF・続行の後は自動 Begin しない）の RoundOver の後に、ロストした
         アイテムを取りに行く（2026-11-20。LogMonitor._on_round_over が裏のスレッドで始める）。Begin を押す窓なら移動を始める
@@ -2267,6 +2274,7 @@ class ActionExecutor:
         変わった・始まった・private でなくなった → 黙って終わる。取りに行けない（条件が変わった）ときは今の案内。
         取りに行って失敗・時間切れ・ほかの窓のフリーズ・ラウンド開始 → 何もしない（次のラウンドでまた）"""
         st = self._st
+        equip_seq = st.equip_seen_seq
         if not self._wait_run_respawn():
             return
         start_at = st.round_over_time + config.BEGIN_WAIT_SEC
@@ -2278,8 +2286,8 @@ class ActionExecutor:
             if remain <= 0:
                 break
             time.sleep(min(0.1, remain))
-        if st.item_id and not st.waiting_for_equip:
-            return                          # 待つ間に装備した
+        if self._equipped_since(equip_seq):
+            return                          # 待つ間に装備した。案内も取得もしない
         fetch = self.item_fetch_target("spawn")
         if fetch is None:
             if st.respawn_notice_seq != st.round_seq:
@@ -2296,6 +2304,7 @@ class ActionExecutor:
         停止・ラウンドが変わった・始まった・private でなくなった → 黙って終わる"""
         st = self._st
         cannot = on_cannot or self._attend_to_item_loss
+        equip_seq = st.equip_seen_seq
         self._run_respawn_idle.clear()
         self._noted_round_over_after_respawn = False
         self._respawn_lobby = True              # 続けてよいかは _lobby_still（ラウンドの外・Begin が通っていない）
@@ -2307,6 +2316,8 @@ class ActionExecutor:
         if (not self._is_running() or st.in_round or st.round_seq != round_seq
                 or not self.can_operate()):
             return
+        if self._equipped_since(equip_seq):
+            return                          # 向きを直す間に装備した。案内も取得もしない
         if not faced:
             self._log("アイテム取得: 正面を向けなかったので歩きません")
             cannot()

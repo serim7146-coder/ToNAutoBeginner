@@ -2992,6 +2992,10 @@ class LogMonitor:
             # （依頼者 2026-11-19）
             st.waiting_for_equip = False
             self._start_daemon(self._release_equip_freeze_after_equip)
+        elif (not self._auto_begin_active() or self._begin_skipped()) and st.waiting_for_equip:
+            # ツールが Begin を押さない窓で、まだフリーズを張っていない間（RoundOver の後の取りに行く待ち・歩いている途中）に
+            # 装備した。装備待ちを残すと、取りに行く側が「装備済み」と見られず、ロストの案内が出てしまう（2026-11-21 11:38 ほか）
+            st.waiting_for_equip = False
 
     def _on_lived(self, event):
         """生存"""
