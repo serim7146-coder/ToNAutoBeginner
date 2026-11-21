@@ -8,7 +8,7 @@
 """
 from tests.support import *  # noqa: F401,F403
 from tests.test_opted_in_item_notice import (  # noqa: F401
-    _Case as _MonitorCase, RESPAWN, OPTED_IN, ROUND_OVER, VERIFIED_END, NOTICE, ROUND_OVER_LOST)
+    _Case as _MonitorCase, RESPAWN, OPTED_IN, ROUND_OVER, VERIFIED_END, NOTICE, ROUND_OVER_LOST, EQUIP)
 
 SPAWN_ROUND_OVER = "RoundOver 【⚠ アイテムロスト → 取りに行きます】"
 SPAWN_LOBBY = "リスポーンでアイテムが外れました → 取りに行きます"
@@ -773,6 +773,111 @@ class TestOnOptedIn(_SpawnMonitorCase):
         monitor._process("2026.11.19 12:00:00 Debug      -  This round is taking place at Sewers (12) and the round type is Classic")
         monitor._process(OPTED_IN)
         self.assertNotIn("fetch_after_lobby_respawn", self._booked(monitor))
+
+
+# ── 取りに行く間に装備したとき（2026-11-21 11:38・11:40・11:41・12:21） ──────────────
+class TestEquipDuringTheWait(_SpawnMonitorCase):
+    """RoundOver の後、取りに行く待ち（約 9 秒）や歩いている間に装備した。装備待ちが残って「装備済み」と見られず、
+    ロストの案内（前面化・音声・フリーズ）が出た不具合。LogMonitor._on_item_equip が装備待ちを外す"""
+
+    def _after_round_over(self, **kwargs):
+        monitor = self._monitor(in_round=True, **kwargs)
+        monitor._process(RESPAWN)
+        monitor._process(ROUND_OVER)
+        self.assertTrue(monitor.st.waiting_for_equip)
+        self.assertEqual(self._count(monitor, SPAWN_ROUND_OVER), 1, monitor.logs)
+        return monitor
+
+    def test_an_equip_clears_the_waiting_in_a_window_without_begin(self):
+        for label, kwargs in (("自動Begin OFF", dict(auto_begin=False)),
+                              ("続行の後は押さない回", dict(auto_begin=True, skipped=True))):
+            with self.subTest(label):
+                monitor = self._after_round_over(**kwargs)
+                self.assertFalse(monitor.st.equip_freeze_held)
+                monitor._process(EQUIP)
+                self.assertEqual(monitor.st.item_id, 29)
+                self.assertFalse(monitor.st.waiting_for_equip)
+
+    def test_equipping_zero_keeps_the_waiting(self):
+        monitor = self._after_round_over(auto_begin=False)
+        monitor._process(OPTED_IN.replace("opted in", "Equipping 0."))
+        self.assertTrue(monitor.st.waiting_for_equip)
+
+    def test_a_window_where_the_tool_presses_begin_keeps_the_waiting(self):
+        monitor = self._monitor(in_round=True, auto_begin=True)
+        monitor.st.item_id = 0
+        monitor.st.waiting_for_equip = True
+        monitor._process(EQUIP)
+        self.assertTrue(monitor.st.waiting_for_equip, "Begin を押す窓は Begin が通るまで装備待ちを残す（今まで）")
+
+    def test_the_equip_in_the_wait_gives_neither_the_notice_nor_the_fetch(self):
+        monitor = self._after_round_over(auto_begin=False)
+        world = _World(self)
+        monitor._action._fetch_item = MagicMock(return_value="ok")
+        monitor._action._attend_to_item_loss = MagicMock()
+        monitor.st.round_over_time = world.now[0] - 1.0
+        world.on_sleep = lambda: monitor._process(EQUIP) if (
+            world.now[0] >= monitor.st.round_over_time + 5.0 and not monitor.st.item_id) else None
+        monitor._action.fetch_after_round_without_begin(monitor.st.round_seq)
+        self.assertEqual(monitor.st.item_id, 29, "待つ間に装備している")
+        monitor._action._attend_to_item_loss.assert_not_called()
+        monitor._action._fetch_item.assert_not_called()
+        self.assertEqual(self._announced(), (0, 0))
+
+    def test_the_equip_during_the_walk_stops_the_fetch_as_equipped(self):
+        monitor = self._after_round_over(auto_begin=False)
+        action = monitor._action
+        deadline = time.time() + 60.0
+        self.assertIsNone(action._fetch_stopped(7, deadline))
+        monitor._process(EQUIP)
+        self.assertEqual(action._fetch_stopped(7, deadline), "equipped")
+
+    def test_the_equip_while_facing_after_the_lobby_respawn_gives_neither(self):
+        monitor = self._monitor(auto_begin=False)
+        monitor._process(RESPAWN)
+        monitor._process(OPTED_IN)
+        self.assertEqual(self._booked(monitor).count("fetch_after_lobby_respawn"), 1)
+        self.assertTrue(monitor.st.waiting_for_equip)
+        action = monitor._action
+        action._fetch_item = MagicMock(return_value="ok")
+        action._attend_to_item_loss = MagicMock()
+
+        def face(round_seq, label):
+            monitor._process(EQUIP)
+            return True
+        action._after_respawn_and_face = face
+        action.fetch_after_lobby_respawn(monitor.st.round_seq)
+        action._attend_to_item_loss.assert_not_called()
+        action._fetch_item.assert_not_called()
+
+
+class TestEquipSinceTheWaitBegan(_ExecutorCase):
+    """_equipped_since: item_id が残っているだけ（Randomizer の差し替えなど）では装備済みと見ない"""
+
+    def test_equipped_when_the_waiting_is_cleared_or_a_new_equip_came(self):
+        ex, st = self._executor(auto_begin=False)
+        self.assertFalse(ex._equipped_since(st.equip_seen_seq), "アイテムなし")
+        st.item_id = 29
+        self.assertFalse(ex._equipped_since(st.equip_seen_seq), "装備待ちのまま・装備の行なし（差し替えで残った）")
+        st.equip_seen_seq += 1
+        self.assertTrue(ex._equipped_since(st.equip_seen_seq - 1), "待つ間に装備の行が来た")
+        st.waiting_for_equip = False
+        self.assertTrue(ex._equipped_since(st.equip_seen_seq), "装備待ちが外れている（今まで）")
+        st.item_id = 0
+        self.assertFalse(ex._equipped_since(st.equip_seen_seq - 1), "外した")
+
+    def test_the_round_over_fetch_with_a_kept_item_still_gives_the_notice(self):
+        w = _World(self)
+        ex, st = self._executor(auto_begin=False)
+        st.item_id = 29
+        events = []
+        ex._fetch_item = lambda *a, **k: events.append("fetch")
+        ex.announce_item_lost_once = lambda: events.append("sound")
+        ex._attend_to_item_loss = lambda: events.append("notice")
+        SharedState.set_item_fetch(False)       # 取りに行けない → 今の案内
+        w.now[0] = 130.0
+        ex.fetch_after_round_without_begin(7)
+        self.assertEqual(events, ["notice"])
 
 
 if __name__ == "__main__":

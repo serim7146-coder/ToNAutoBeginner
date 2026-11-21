@@ -165,6 +165,14 @@ class WindowState:
     # 最後にロストしたアイテム（アイテム自動取得が取りに行くもの）。装備したとき・インスタンスが
     # 変わったときに 0 にする。それまでの「アイテム未回収」のラウンドでも取りに行く
     last_lost_item_id: int = 0
+    # 8 Pages・Punished の後に取りに行く元のアイテム（差し替えのないラウンドの Verified Round End で持っていたもの。
+    # 持っていなければ取りに行く予定だったもの）。0 = 分からない
+    origin_item_id: int = 0
+    # 元が決まってから、8 Pages・Punished の開始で持っていた（差し替えて持ち込んだ）アイテムの番号
+    brought_item_ids: list = field(default_factory=list)
+    # ツールが元のアイテムを取りに行って Equip を押したときの、その元の番号（0 = 押していない）。
+    # 違う番号の Equipping を、ツールが押した結果として見分けるため
+    origin_equip_pressed: int = 0
     # Equipping <id> を受けた回数と最後の id（アイテム自動取得が Equip の結果を待つ）
     equip_seen_seq: int = 0
     # 「Player respawned」を受けた回数（Run のリスポーンが押せたかを待つ）
