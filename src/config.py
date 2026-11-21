@@ -219,6 +219,10 @@ ROUND_START_ITEM_LOSS_ROUNDS = {
     "8 Pages",
 }
 
+# アイテムを持ち込んで差し替える（開始・ページ取得で必ずロストする）ラウンド。終わった後は、差し替えた
+# アイテムではなく、前に持っていた元のアイテムを取りに行く（LogMonitor._remember_origin_item）
+ITEM_SWAP_ROUNDS = frozenset({"8 Pages", "Punished"})
+
 LATE_ROUND = {
     "Punished",
 }

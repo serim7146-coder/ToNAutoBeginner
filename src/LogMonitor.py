@@ -2309,6 +2309,10 @@ class LogMonitor:
 
         # 参加していないラウンドはアイテムを失わない（所持の追跡も変えない）
         if not not_joined:
+            if (st.round_type in config.ITEM_SWAP_ROUNDS and st.held_item_id
+                    and st.held_item_id not in st.brought_item_ids):
+                # 差し替えで持ち込んだアイテム（このラウンドで必ずロストする）。終わった後は元のアイテムを取りに行く
+                st.brought_item_ids = st.brought_item_ids + [st.held_item_id]
             if st.sabotage_murder_this_round:
                 self._mark_item_lost("Sabotageマーダー開始: アイテムロスト")
             elif self._round_start_loses_item():
@@ -2735,10 +2739,31 @@ class LogMonitor:
         elif self._begin_skipped():
             self._log("続行ラウンドの後 → Begin は押しません（設定「続行の後は自動Beginしない」）")
 
+    def _remember_origin_item(self):
+        """8 Pages・Punished の後に取りに行く「元のアイテム」を覚える（Verified Round End の行で）。
+        差し替えのないラウンドで持っていたアイテム。持っていなければ、取りに行く予定だったアイテム
+        （ただし、差し替えで持ち込んだものは元ではない）。8 Pages・Punished の回では変えない。
+        元が決まったら、持ち込んだアイテムの記録は空にする"""
+        st = self.st
+        if st.round_type in config.ITEM_SWAP_ROUNDS:
+            return
+        origin = 0
+        if st.item_id and st.held_item_id:
+            origin = st.held_item_id
+        elif (not st.item_id and st.last_lost_item_id
+              and st.last_lost_item_id not in st.brought_item_ids):
+            origin = st.last_lost_item_id
+        if not origin:
+            return
+        st.origin_item_id = origin
+        st.brought_item_ids = []
+        self._debug(f"[状態] 元のアイテム: {ItemCatalog.label(origin, config.ITEMS)}")
+
     def _on_verified_end(self, event):
         """Verified Round End（Begin を押せる）"""
         st = self.st
         self._verified.on_round_end_verified(st.log_now)
+        self._remember_origin_item()
         # 選出者のクリアはここ。ROUND_START でやると、同じ秒に先に積まれた
         # Sus player を消してしまう（ログ上は Sus player の方が前に来る）
         st.sus_players = []
@@ -2888,6 +2913,9 @@ class LogMonitor:
         # インスタンスを移動するとアイテムは消える（依頼者）
         self._lose_held_item(HELD_LOST_INSTANCE)
         st.last_lost_item_id = 0                # 前のインスタンスでロストした分は取りに行かない
+        st.origin_item_id = 0                   # 元のアイテムも前のインスタンスのもの
+        st.brought_item_ids = []
+        st.origin_equip_pressed = 0
         # 移った先ではラウンド開始がすぐ来るとは限らない。ラウンドの途中だったなら終わったものとして片づけ、
         # 全窓を止め続けない（続行・突入・速度検知・装備待ちのフリーズを外す。Begin を押す窓の装備待ちも）
         self._abandon_round("インスタンス移動")
@@ -2958,6 +2986,17 @@ class LogMonitor:
         self._track_randomizer_item_change(event)
         st.equip_seen_id = event.item_id        # アイテム自動取得が Equip の結果を待つ
         st.equip_seen_seq += 1
+        if (event.item_id and st.origin_equip_pressed
+                and event.item_id != st.origin_equip_pressed):
+            # ツールが元のアイテムのために Equip を押したのに、別のアイテムが装備された（店が最後に選んだアイテムを
+            # 開いた）。取りに行く側（ItemFetch.Fetcher.equip）が違う番号を見て止める。装備待ちは続け、
+            # ロストの記録（st.item_id・last_lost_item_id）は変えない
+            self._hold_item(event.item_id)
+            self._debug(f"[状態] 元のアイテム（{st.origin_equip_pressed}）の Equip で "
+                        f"{ItemCatalog.label(event.item_id, config.ITEMS)} が装備されました")
+            return
+        if event.item_id and event.item_id == st.origin_item_id:
+            st.brought_item_ids = []            # 元のアイテムを持ち直した。持ち込んだ記録は要らない
         if event.item_id:
             st.last_lost_item_id = 0            # 装備した（利用者が別のアイテムを装備しても）→ もう取りに行かない
         st.item_id = event.item_id

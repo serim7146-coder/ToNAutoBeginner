@@ -706,6 +706,12 @@ class Fetcher:
         # つまみのドラッグの記録（FQ）: 最後のドラッグの引く前・途中の撮影（失敗したときだけ残す）
         self.before_shot = None
         self.mid_shot = None
+        # 元のアイテムを取りに行くとき（8 Pages・Punished の後）: Equip で別のアイテムが装備されたら続けずに
+        # Stopped("wrong_item") で止める（店は最後に選んだアイテムを開くため、差し替えたアイテムを装備しうる）。
+        # before_equip_click は Equip を押す直前に呼ぶ（LogMonitor が、ツールが押した Equipping と見分けるため）
+        self.stop_on_other_item = False
+        self.before_equip_click = None
+        self.other_item_id = 0
 
     def _check(self):
         reason = self.stopped()
@@ -1070,6 +1076,8 @@ class Fetcher:
                 x, y = spot
                 how += "・進化"
             self._check()
+            if self.before_equip_click is not None:
+                self.before_equip_click()
             ok = self.mouse.click_at(x, y)
             self.log(f"アイテム取得: Equip: 点 ({x:.1f}, {y:.1f})（撮影・{how}）・Tab＋カーソルで"
                      f"{'押した' if ok else '押せません'}（{attempt}/{EQUIP_TRIES}回目）")
@@ -1081,6 +1089,11 @@ class Fetcher:
                 return True
             self.log(f"アイテム取得: Equip → {'来ない' if got is None else f'Equipping {got}'}"
                      f"（{attempt}/{EQUIP_TRIES}回目）")
+            if self.stop_on_other_item and got:
+                self.other_item_id = got
+                self.log(f"アイテム取得: 違うアイテム（{got}）が装備されたので、やり直さず止めます")
+                self._keep_shot(self._capture_bgr(), "違うアイテム")
+                raise Stopped("wrong_item")
         return False
 
     # ── 視点の感度（gain）を測る ──
