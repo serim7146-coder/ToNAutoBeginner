@@ -39,8 +39,7 @@ class TestCtrlHintLabel(unittest.TestCase):
         ContinueTable.table_path().unlink(missing_ok=True)
         self.addCleanup(ContinueTable.table_path().unlink, missing_ok=True)
         self.addCleanup(ContinueTable.set_current, Store())
-        with patch.object(mainGUI.App, "_start_host_save_polling"):
-            self.app = mainGUI.App()
+        self.app = mainGUI.App()
         self.addCleanup(self.app.destroy)
         self.addCleanup(patch.stopall)
         patch.object(self.app, "_log").start()

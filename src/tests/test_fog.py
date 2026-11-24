@@ -239,9 +239,7 @@ class TestFogEarlyReadUse(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.trust = FogEarlyRead.NameTrust(Path(self._dir.name) / "names.json")
@@ -768,9 +766,7 @@ class TestFogNoObjectDtm(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.trust = FogEarlyRead.NameTrust(Path(self._dir.name) / "names.json")
@@ -1050,9 +1046,7 @@ class TestFogEarlyReadAnswerCheck(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.path = Path(self._dir.name) / "fog_object_names.json"
@@ -1208,9 +1202,7 @@ class TestFogVariantsInNg(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self.send = self._start(patch.object(ConnectDB, "register_round"))
         self.thread = self._start(patch.object(LogMonitor.threading, "Thread"))
         self.play = self._start(patch.object(PlaySound, "play_sound"))
@@ -1329,9 +1321,7 @@ class TestFogStunned(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         for p in (patch.object(config, "TERRORS", fog_early_read_terrors()),
                   patch.object(Recorder, "on_continue_start")):
             p.start()
@@ -1432,7 +1422,6 @@ class TestEnrageFogAlternate(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -1440,7 +1429,6 @@ class TestEnrageFogAlternate(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, instance_type=config.INSTANCE_YAKIIMO, keep_on=None):
         cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3")
@@ -1674,7 +1662,6 @@ class TestEnrageIdentify(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -1683,7 +1670,6 @@ class TestEnrageIdentify(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source(None)
 
     def _monitor(self, instance_type=config.INSTANCE_PRIVATE, keep_on=None,
                  round_type="Fog"):
@@ -1877,7 +1863,6 @@ class TestFogFoxy(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -1885,7 +1870,6 @@ class TestFogFoxy(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, keep_on=None, *, instance_type=config.INSTANCE_PRIVATE,
                  skip_rounds=()):
@@ -2055,7 +2039,6 @@ class TestLogMonitorFogRound(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")   # グループ判定は主催リストが前提
         self._stats_patcher = patch.object(ConnectDB, "register_round")
         self._stats_patcher.start()
         # 続行になると前面化のスレッドが立つ。本物を走らせると、偽の hwnd で
@@ -2067,7 +2050,6 @@ class TestLogMonitorFogRound(unittest.TestCase):
     def tearDown(self):
         self._stats_patcher.stop()
         self._focus_patcher.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
@@ -2218,9 +2200,7 @@ class TestUnknownFogRoundSent(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.send = self._start(patch.object(ConnectDB, "register_round"))
         self._start(patch.object(LogMonitor.threading, "Thread"))
@@ -2340,7 +2320,6 @@ class TestFogJoy(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -2348,7 +2327,6 @@ class TestFogJoy(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, keep_on=None, *, instance_type=config.INSTANCE_PRIVATE,
                  round_type="Fog"):

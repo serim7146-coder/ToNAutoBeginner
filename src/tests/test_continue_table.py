@@ -687,8 +687,6 @@ class TestBuildArguments(unittest.TestCase):
 class _MonitorCase(_TableCase):
     def setUp(self):
         super().setUp()
-        SharedState.set_list_source("host")             # 続行リストは渡したもの（ほかのテストと同じ）
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.continue_round_reset)
         for p in (patch.object(ConnectDB, "register_round"),
@@ -724,9 +722,7 @@ class _MonitorCase(_TableCase):
     def _judgement_line(self, monitor):
         lines = [m for m in monitor.logs if "判定:" in m]
         self.assertEqual(len(lines), 1, monitor.logs)
-        # 名前で組む窓は主催リストのとき行の最後に根拠が付く。ここで見るのは続行表の札なので、
-        # 共有リストで判定したときの根拠（誰がいるか分からない窓）は外して比べる
-        return lines[0].removesuffix("（共有リスト）")
+        return lines[0]
 
 
 class TestWindowList(_MonitorCase):
@@ -752,29 +748,12 @@ class TestWindowList(_MonitorCase):
         ContinueTable.set_current(_store({KEY: [7]}, None, use_disabled=False))
         self.assertEqual(self._result_of(monitor), "continue")
 
-    def test_a_terror_removed_from_the_host_list_comes_back_with_the_default_table(self):
-        """生存済みで主催リストから消えた Alternate（キーはあるが空）を、デフォ続行で続行にする"""
+    def test_a_terror_removed_from_the_list_comes_back_with_the_default_table(self):
+        """生存済みでツールの続行リストから消えた Alternate（キーはあるが空）を、デフォ続行で続行にする"""
         monitor = self._monitor({ALT: set()}, round_type="Alternate", ids=[flow_id(150)])
         self.assertEqual(self._result_of(monitor), "skip")
         ContinueTable.set_current(_store(None, {ALT: [own(150)]}))
         self.assertEqual(self._result_of(monitor), "continue")
-
-    def test_it_also_applies_to_the_host_list_of_the_players_present(self):
-        """private の窓は、タブではなく在室者の名前で主催リストの希望を引く（依頼者 2026-11-19）"""
-        monitor = self._monitor({})
-        monitor.host_wishes = {"a": {KEY: {7}}}
-        monitor.st.players_known = True
-        monitor.st.players = {"usr_a"}
-        monitor.st.player_names = {"usr_a": "a"}
-        self.assertEqual(self._result_of(monitor), "continue")
-        ContinueTable.set_current(_store({KEY: [7]}))
-        self.assertEqual(self._result_of(monitor), "skip")
-
-    def test_it_also_applies_to_the_merged_per_person_wishes(self):
-        monitor = self._monitor({})
-        monitor._effective_wishes = lambda: {"a": {KEY: {7}}, "b": {KEY: {8}}}
-        ContinueTable.set_current(_store({KEY: [7]}, {KEY: [9]}))
-        self.assertEqual(monitor._keep_on(), {KEY: {8, 9}})
 
     def test_the_multi_terror_rule_uses_the_overlaid_list(self):
         monitor = self._monitor({"Bloodbath/ブラッドバス": {7, 8}}, round_type="Bloodbath", ids=[7, 8, 9])
@@ -829,16 +808,6 @@ class TestOtherRulesStayAsTheyAre(_MonitorCase):
         plan = monitor._plan("Classic", [7], False)
         self.assertEqual(plan[0], "hands_free", plan)
         self.assertEqual(self._result_of(monitor), "skip")
-
-    def test_the_list_missing_check_looks_at_the_list_before_the_overlay(self):
-        """主催リストの希望が 1 つも無い窓は、デフォ続行があっても「リストが無いので止める」"""
-        monitor = self._monitor({}, instance_type=config.INSTANCE_PRIVATE)
-        monitor.lists.wishes = {"someone": {KEY: {1}}}
-        monitor.lists.participants = {"someone"}
-        monitor.st.players_known = True
-        monitor._present_names = lambda: {"nobody"}
-        ContinueTable.set_current(_store(None, {KEY: [7]}))
-        self.assertTrue(monitor._wishes_missing())
 
     def test_all_continue_rounds_follow_the_overlaid_list_and_otherwise_stay(self):
         monitor = self._monitor({KEY: {7}})

@@ -1,5 +1,5 @@
-"""FV: tnl の読み込みでも Fog (Alternate)・Ghost (Alternate) の枠を読み飛ばす（件数を主催リストと合わせる）。
-偽の tnl・偽の user_save.json を一時フォルダに作って読む。本物の ListTool のフォルダ・tnl は使わない"""
+"""FV: tnl の読み込みで Fog (Alternate)・Ghost (Alternate) の枠を読み飛ばす。
+偽の tnl を一時フォルダに作って読む。本物の ListTool のフォルダ・tnl は使わない"""
 from tests.support import *  # noqa: F401,F403
 
 _FOG_ALT = "Fog (Alternate)/霧 (Alternate)"
@@ -38,20 +38,10 @@ class TnlIgnoredKeysTest(unittest.TestCase):
         self.assertEqual(len(keep), 2)
         self.assertEqual(sum(len(v) for v in keep.values()), 3)
 
-    def test_load_tnl_equals_host_own_list(self):
-        keep_tnl, _meta = MatchTNL.load_tnl(self._tnl(_DATA))
-        save = self._write("user_save.json", {
-            "last_active": "TestAccount",
-            "accounts": {"TestAccount": {"data": _DATA}},
-        })
-        keep_host: dict = {}
-        wishes: dict = {}
-        self.assertEqual(MatchTNL._load_host_own_list(save, keep_host, wishes),
-                         "TestAccount")
-        self.assertEqual(keep_tnl, keep_host)
-        for key in set(keep_tnl) | set(keep_host):
-            self.assertEqual(keep_tnl.get(key), keep_host.get(key))
-        self.assertEqual(wishes["TestAccount"], keep_host)
+    def test_load_tnl_maps_the_new_randomizer_key(self):
+        """2.21.3 の新しいキー（Randomizer/ランダマイザー）は、従来のキーへ寄せて読む"""
+        keep, _meta = MatchTNL.load_tnl(self._tnl({"Randomizer/ランダマイザー": {"5": 1}}))
+        self.assertEqual(keep, {"Randomizer/Randomizer": {5}})
 
     def test_load_tnl_without_alternate_slots_unchanged(self):
         data = {_FOG: {"1": 1, "2": 1}, _CLASSIC: {"5": 1}, "Ghost/ゴースト": {"7": 1}}

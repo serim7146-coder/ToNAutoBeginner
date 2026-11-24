@@ -728,7 +728,7 @@ class TestApplyKeepOn(unittest.TestCase):
         app = type("FakeApp", (), {})()
         app.lists = MatchTNL.SharedLists({"Classic/クラシック": {1}})
         app._shared_lists = lambda: app.lists
-        for name in ("keepOn_set", "host_wishes", "host_participants", "host_tabs"):
+        for name in ("keepOn_set",):
             setattr(type(app), name, getattr(mainGUI.App, name))
         return app
 
@@ -2025,11 +2025,11 @@ class TestAnnounceFold(unittest.TestCase):
 
     LABELS = ["続行ラウンド", "Alternate", "Midnight", "Unbound", "Fog", "Ghost",
               "8 Pages", "Punished", "アイテムロスト", "Intermission",
-              "Evil Purple Foxy", "主催リストが取れないとき", "待機列", "Sabotage murder", "Sabotage star", "Cracked", "Double Trouble",
+              "Evil Purple Foxy", "待機列", "Sabotage murder", "Sabotage star", "Cracked", "Double Trouble",
               "AFK"]                         # FG: 見出しの「:」は外した（依頼者了承の案）
     VARS = ["v_voice_continue", "v_voice_alternate", "v_voice_midnight", "v_voice_unbound",
             "v_voice_fog", "v_voice_ghost", "v_voice_8pages", "v_voice_punish",
-            "v_voice_item_lost", "v_voice_intermission", "v_voice_foxy", "v_voice_list_lost",
+            "v_voice_item_lost", "v_voice_intermission", "v_voice_foxy",
             "v_voice_queue", "v_voice_murder", "v_voice_sabotage", "v_voice_cracked", "v_voice_double_trouble",
             "v_voice_afk"]
 
@@ -2863,15 +2863,6 @@ class TestToolLauncherRows(unittest.TestCase):
         single.assert_not_called()
         self.assertEqual(str(first.btn.cget("state")), "disabled")
         self.assertEqual(str(second.btn.cget("state")), "normal")
-
-    def test_the_poll_is_not_the_host_save_one(self):
-        """続行リストの供給元判定とボタンの見た目は無関係"""
-        source = Path("mainGUI.py").read_text(encoding="utf-8")
-
-        self.assertIn("_poll_tool_buttons", source)
-        start = source.index("def _poll_host_save")
-        end = source.index("def ", start + 10)
-        self.assertNotIn("_refresh_tool_row", source[start:end])
 
     def test_the_section_is_not_on_the_window_tab(self):
         """窓タブを何枚開いてもセクションは1つだけ"""

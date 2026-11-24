@@ -1,6 +1,6 @@
 """ツールの続行リスト（GN）: .tnl の写しをツールの中に持ち、画面で直し、生存したら自動で外す。
 
-主催リスト（ToN ListTool 起動中）でないとき、判定の下のリストになる（mainGUI._apply_keep_on）。続行表（GH）の
+判定の下のリスト（全窓共通）になる（mainGUI._apply_keep_on）。続行表（GH）の
 続行無効・デフォ続行は、この上に重ねる（ContinueTable）。.tnl のファイルは書き換えず、ListTool のフォルダにも書かない。
 
 保存先は %APPDATA%\\ToNAutoBeginner\\continue_list.json（{"version": 2, "list_name": …, "data": {キー: [番号]}}）。

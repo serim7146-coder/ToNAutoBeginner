@@ -1142,8 +1142,7 @@ class TestMainWindow(unittest.TestCase):
         self.app = self._app()
 
     def _app(self):
-        with patch.object(mainGUI.App, "_start_host_save_polling"):
-            app = mainGUI.App()
+        app = mainGUI.App()
         self.addCleanup(app.destroy)
         return app
 

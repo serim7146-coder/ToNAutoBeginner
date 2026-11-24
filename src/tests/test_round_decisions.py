@@ -299,7 +299,6 @@ class TestSpecialMoonKeyWiring(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -307,7 +306,6 @@ class TestSpecialMoonKeyWiring(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, instance_type):
         cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3")
@@ -522,18 +520,14 @@ class TestGroupMoonSkipWiring(unittest.TestCase):
 
     def test_a_checked_moon_skips_end_to_end(self):
         """干し芋の窓で、1回目の Twilight が自爆になること"""
-        SharedState.set_list_source("host")
-        try:
-            monitor = self._monitor({"Twilight"})
-            monitor.st.in_round = True
-            with patch.object(LogMonitor.threading, "Thread") as mock_thread, \
-                 patch.object(PlaySound, "play_sound"), \
-                 patch.object(ConnectDB, "register_round"):
-                monitor._on_killers([7], "Twilight", revealed=False)
-            started = [c.kwargs["target"].__func__.__name__
-                       for c in mock_thread.call_args_list if "target" in c.kwargs]
-        finally:
-            SharedState.set_list_source(None)
+        monitor = self._monitor({"Twilight"})
+        monitor.st.in_round = True
+        with patch.object(LogMonitor.threading, "Thread") as mock_thread, \
+             patch.object(PlaySound, "play_sound"), \
+             patch.object(ConnectDB, "register_round"):
+            monitor._on_killers([7], "Twilight", revealed=False)
+        started = [c.kwargs["target"].__func__.__name__
+                   for c in mock_thread.call_args_list if "target" in c.kwargs]
 
         self.assertIn("do_skip", started)
 
@@ -569,10 +563,8 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.continue_round_reset)
         self.addCleanup(SharedState.set_hands_free, False)
-        self.addCleanup(SharedState.set_list_source, None)
         self.thread = self._start(patch.object(LogMonitor.threading, "Thread"))
         self.play = self._start(patch.object(PlaySound, "play_sound"))
         self.record = self._start(patch.object(Recorder, "on_continue_start"))
@@ -583,19 +575,17 @@ class TestPrivateSabotageContinues(unittest.TestCase):
         self.addCleanup(p.stop)
         return mock
 
-    def _monitor(self, instance_type=None, keep=None, wishes=None,
+    def _monitor(self, instance_type=None, keep=None, mine=None, me="じぶん",
                  murderer=None, **cfg_kwargs):
+        """mine は自分（この窓のアカウント）のツールの続行リスト。me はその表示名（空なら名前が分からない窓）"""
         cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3", **cfg_kwargs)
-        monitor = LogMonitor.LogMonitor(cfg, keep or {}, lambda _m: None, window_idx=1)
+        monitor = LogMonitor.LogMonitor(
+            cfg, {**keep, **mine} if (keep and mine) else (keep or mine or {}), lambda _m: None, window_idx=1)
         monitor.st.instance_type = instance_type or config.INSTANCE_PRIVATE
         monitor.st.in_round = True
         monitor.st.sus_players = [murderer] if murderer else []
-        monitor.host_wishes = dict(wishes or {})
-        # この窓にいる人の希望だけで判定する（_effective_wishes）
+        monitor.st.local_player_name = me
         monitor.st.players_known = True
-        monitor.st.players = set(range(len(monitor.host_wishes)))
-        monitor.st.player_names = dict(zip(monitor.st.players, monitor.host_wishes))
-        monitor.host_participants = set(monitor.host_wishes)
         monitor.logs = []
         monitor.logger = monitor.logs.append
         return monitor
@@ -606,11 +596,11 @@ class TestPrivateSabotageContinues(unittest.TestCase):
                 for c in self.thread.call_args_list if "target" in c.kwargs]
 
     # ── 焼き芋と同じ判定 ───────────────────────
-    def test_a_wish_from_someone_else_continues_and_announces(self):
-        """マーダー以外が star 枠で希望 → 続行（WANTED と同じ扱い）"""
+    def test_my_star_continues_when_someone_else_is_the_murderer(self):
+        """自分がマーダーでなく、自分のリストの star 枠にある → 続行（WANTED と同じ扱い）"""
         monitor = self._monitor(
             murderer="マーダー",
-            wishes={"ほかのひと": {self.STAR: {self.TERROR}}})
+            mine={self.STAR: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -620,12 +610,12 @@ class TestPrivateSabotageContinues(unittest.TestCase):
         self.assertEqual(SharedState.get_continue_round_count(), 1, "他窓フリーズ")
         self.record.assert_called_once_with(1)
 
-    def test_the_murderers_own_wish_skips(self):
-        """選ばれたマーダーがマーダー枠で希望 → 自爆（焼き芋と同じ）"""
+    def test_i_am_the_murderer_and_my_murder_slot_skips(self):
+        """自分が選ばれたマーダーで、自分のリストのマーダー枠にある → 自爆（焼き芋と同じ）"""
         monitor = self._monitor(
-            murderer="マーダー",
-            wishes={"マーダー": {self.MURDER: {self.TERROR},
-                                 self.STAR: {self.TERROR}}})
+            murderer="マーダー", me="マーダー",
+            mine={self.MURDER: {self.TERROR},
+                  self.STAR: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -633,12 +623,11 @@ class TestPrivateSabotageContinues(unittest.TestCase):
         self.assertFalse(monitor.st.is_continue_round)
         self.play.assert_not_called()
 
-    def test_the_murderers_wish_beats_someone_elses_star(self):
-        """マーダーが欲しがっているなら、ほかの人が star で欲しがっていても自爆"""
+    def test_when_i_am_the_murderer_my_star_does_not_save_me(self):
+        """自分がマーダーなら、自分のリストの star 枠にあっても自爆"""
         monitor = self._monitor(
-            murderer="マーダー",
-            wishes={"マーダー": {self.MURDER: {self.TERROR}},
-                    "ほかのひと": {self.STAR: {self.TERROR}}})
+            murderer="マーダー", me="マーダー",
+            mine={self.STAR: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -648,25 +637,25 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     def test_no_wish_at_all_skips(self):
         monitor = self._monitor(
             murderer="マーダー",
-            wishes={"ほかのひと": {self.STAR: {42}}})   # 別のテラーの希望
+            mine={self.STAR: {42}})   # 別のテラーの希望
 
         started = self._run(monitor)
 
         self.assertIn("do_skip", started)
 
-    def test_without_the_host_list_it_falls_back_to_the_list(self):
-        """follow_host 無し（host_wishes が空）→ 今までどおり通常判定"""
-        monitor = self._monitor(wishes={}, keep={self.CLASSIC: {self.TERROR}})
+    def test_without_my_name_it_falls_back_to_the_list(self):
+        """自分の表示名が分からない（follow_host 無し）→ 今までどおり通常判定"""
+        monitor = self._monitor(me="", keep={self.CLASSIC: {self.TERROR}})
 
         started = self._run(monitor)
 
         self.assertIn("do_skip", started, "`Sabotage` の枠が無いので自爆のまま")
         self.assertTrue(any("判定" in m for m in monitor.logs), monitor.logs)
 
-    def test_the_continue_list_is_not_used_when_the_wishes_decide(self):
+    def test_the_sabotage_slot_of_the_list_is_not_used_when_my_star_decides(self):
         monitor = self._monitor(
             murderer="マーダー",
-            wishes={"ほかのひと": {self.STAR: {self.TERROR}}},
+            mine={self.STAR: {self.TERROR}},
             keep={self.SABO: set()})
 
         started = self._run(monitor)
@@ -676,7 +665,7 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     # ── 指定が勝つ ──────────────────────────────
     def test_the_skip_setting_still_wins(self):
         monitor = self._monitor(skip_rounds={"Sabotage"}, murderer="マーダー",
-                                wishes={"ほかのひと": {self.STAR: {self.TERROR}}})
+                                mine={self.STAR: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -685,8 +674,8 @@ class TestPrivateSabotageContinues(unittest.TestCase):
         self.play.assert_not_called()
 
     def test_the_continue_setting_stays_quiet(self):
-        monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー",
-                                wishes={"マーダー": {self.MURDER: {self.TERROR}}})
+        monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー", me="マーダー",
+                                mine={self.MURDER: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -697,7 +686,7 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     def test_hands_free_still_skips_at_once(self):
         SharedState.set_hands_free(True)
         monitor = self._monitor(murderer="マーダー",
-                                wishes={"ほかのひと": {self.STAR: {self.TERROR}}})
+                                mine={self.STAR: {self.TERROR}})
         monitor.st.item_id = 0
 
         started = self._run(monitor)
@@ -735,7 +724,7 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     def test_a_public_window_is_unchanged(self):
         monitor = self._monitor(instance_type=config.INSTANCE_PUBLIC,
                                 murderer="マーダー",
-                                wishes={"ほかのひと": {self.STAR: {self.TERROR}}})
+                                mine={self.STAR: {self.TERROR}})
 
         started = self._run(monitor)
 
@@ -755,17 +744,17 @@ class TestPrivateSabotageContinues(unittest.TestCase):
     def test_the_sabotage_star_round_type_is_unchanged(self):
         """グループの Killers 行に出る Sabotage star は触らない。
 
-        マーダー本人の star の希望は、Sabotage では数えない（自爆）が、
+        自分がマーダーのとき、自分の star の希望は、Sabotage では数えない（自爆）が、
         Sabotage star のラウンドでは今までどおり希望として効く（続行）
         """
-        wishes = {"マーダー": {self.STAR: {self.TERROR}}}
-        star = self._monitor(murderer="マーダー", wishes=wishes)
+        wishes = {self.STAR: {self.TERROR}}
+        star = self._monitor(murderer="マーダー", me="マーダー", mine=wishes)
 
         self.assertNotIn("do_skip", self._run(star, "Sabotage star", "7 0 0"))
 
         self.thread.reset_mock()
         SharedState.continue_round_reset()
-        sabo = self._monitor(murderer="マーダー", wishes=wishes)
+        sabo = self._monitor(murderer="マーダー", me="マーダー", mine=wishes)
         self.assertIn("do_skip", self._run(sabo), "Sabotage では数えない")
 
 
@@ -825,8 +814,8 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
                 for c in self.thread.call_args_list if "target" in c.kwargs]
 
     def _wishing(self, *terrors):
-        """マーダー以外の参加者が star 枠で terrors を希望している"""
-        return {"ほかのひと": {self.STAR: set(terrors)}}
+        """自分（マーダーではない）のリストの star 枠に terrors がある"""
+        return {self.STAR: set(terrors)}
 
     @staticmethod
     def _plan(monitor):
@@ -855,7 +844,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
     def test_a_default_continue_terror_continues_when_nobody_wishes_it(self):
         """実例（窓 1 のデフォ続行の Sabotage star に Mope Mope。参加者は誰も希望していない）"""
         self._tables(default=[self.MOPE])
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.OTHER))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.OTHER))
 
         started = self._run(monitor)
 
@@ -866,7 +855,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
 
     def test_without_the_table_the_same_round_self_destructs(self):
         """対照: 表が空ならこの構成は自爆（これが直す前の実例）"""
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.OTHER))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.OTHER))
 
         started = self._run(monitor)
 
@@ -877,8 +866,8 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
         """選出されたマーダーが Sabotage murder 枠で希望していても、デフォ続行が先"""
         self._tables(default=[self.MOPE])
         monitor = self._monitor(
-            murderer="マーダー",
-            wishes={"マーダー": {self.MURDER: {self.MOPE}}, "ほかのひと": {self.STAR: {self.OTHER}}})
+            murderer="マーダー", me="マーダー",
+            mine={self.MURDER: {self.MOPE}, self.STAR: {self.OTHER}})
 
         started = self._run(monitor)
 
@@ -886,18 +875,18 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
 
     def test_the_murderers_wish_still_skips_without_the_default_table(self):
         """対照: 表が無ければ、マーダーの希望で自爆"""
-        monitor = self._monitor(murderer="マーダー", wishes={"マーダー": {self.MURDER: {self.MOPE}}})
+        monitor = self._monitor(murderer="マーダー", me="マーダー", mine={self.MURDER: {self.MOPE}})
 
         self._assert_skipped(monitor, self._run(monitor))
 
     # ── 3・4: 続行無効 ───────────────────────
     def test_a_disabled_terror_does_not_continue_even_if_a_participant_wishes_it(self):
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.MOPE))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.MOPE))
         self.assertNotIn("do_skip", self._run(monitor), "対照: 表が無ければ希望どおり続行")
 
         self._reset()
         self._tables(disabled=[self.MOPE])
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.MOPE))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.MOPE))
 
         started = self._run(monitor)
 
@@ -906,7 +895,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
 
     def test_the_default_table_wins_when_a_terror_is_in_both(self):
         self._tables(disabled=[self.MOPE], default=[self.MOPE])
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.OTHER))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.OTHER))
 
         started = self._run(monitor)
 
@@ -921,7 +910,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
                 with self.subTest(disabled=disabled, default=default, result=label):
                     self._reset()
                     self._tables(disabled=disabled, default=default)
-                    monitor = self._monitor(murderer="マーダー", wishes=wishes)
+                    monitor = self._monitor(murderer="マーダー", mine=wishes)
 
                     started = self._run(monitor)
 
@@ -929,9 +918,9 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
                     self.assertEqual(monitor.st.is_continue_round, not skipped)
 
     def test_empty_tables_and_unrelated_tables_give_the_same_plans(self):
-        cases = (dict(wishes=self._wishing(self.MOPE)), dict(wishes=self._wishing(self.OTHER)),
-                 dict(murderer="マーダー", wishes={"マーダー": {self.MURDER: {self.MOPE}}}),
-                 dict(wishes={}), dict(wishes={}, keep={self.SABO: {self.MOPE}}))
+        cases = (dict(mine=self._wishing(self.MOPE)), dict(mine=self._wishing(self.OTHER)),
+                 dict(murderer="マーダー", me="マーダー", mine={self.MURDER: {self.MOPE}}),
+                 dict(me=""), dict(me="", keep={self.SABO: {self.MOPE}}))
         for kwargs in cases:
             monitor = self._monitor(**kwargs)
             self._tables()
@@ -939,34 +928,34 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
             self._tables(disabled=[self.UNRELATED], default=[self.UNRELATED + 1])
             self.assertEqual(self._plan_for(monitor), empty, kwargs)
 
-    # ── 6: 希望が分からない（NORMAL → 続行リスト）──────
-    def test_a_disabled_terror_without_host_wishes_does_not_continue(self):
+    # ── 6: 自分の表示名が分からない（NORMAL → 続行リスト）──────
+    def test_a_disabled_terror_without_my_name_does_not_continue(self):
         self._tables(disabled=[self.MOPE])
-        monitor = self._monitor(wishes={})
+        monitor = self._monitor(me="")
 
         started = self._run(monitor)
 
         self.assertEqual(self._plan(monitor), ("list", False, False))
         self._assert_skipped(monitor, started)
 
-    def test_a_default_terror_without_host_wishes_continues(self):
+    def test_a_default_terror_without_my_name_continues(self):
         self._tables(default=[self.MOPE])
-        monitor = self._monitor(wishes={})
+        monitor = self._monitor(me="")
 
         started = self._run(monitor)
 
         self.assertEqual(self._plan(monitor), ("list", True, False))
         self._assert_continued(monitor, started)
 
-    def test_without_host_wishes_a_terror_in_neither_table_uses_the_list_as_before(self):
+    def test_without_my_name_a_terror_in_neither_table_uses_the_list_as_before(self):
         self._tables(disabled=[self.UNRELATED], default=[self.UNRELATED])
         # 以前は存在しない「Sabotage」の枠（self.SABO）を見ていて、これが続行になる（バグ）ことを確かめていた。
         # リストの Sabotage star で決める（TestPrivateSabotageListSlots）
-        monitor = self._monitor(wishes={}, keep={self.STAR: {self.MOPE}})
+        monitor = self._monitor(me="", keep={self.STAR: {self.MOPE}})
         self.assertEqual(self._plan_for(monitor), ("list", True, False))
-        monitor = self._monitor(wishes={}, keep={self.SABO: {self.MOPE}})
+        monitor = self._monitor(me="", keep={self.SABO: {self.MOPE}})
         self.assertEqual(self._plan_for(monitor), ("list", False, False), "「Sabotage」の枠はリストに無い")
-        monitor = self._monitor(wishes={}, keep={})
+        monitor = self._monitor(me="", keep={})
         self.assertEqual(self._plan_for(monitor), ("list", False, False))
 
     # ── 7: アイテムで切り替える ──────────────
@@ -975,7 +964,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
         for held, skipped in ((self.ITEM, True), (0, False), (self.ITEM + 1, False)):
             with self.subTest(held=held):
                 self._reset()
-                monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.MOPE))
+                monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.MOPE))
                 monitor.st.held_item_id = held
 
                 self.assertEqual("do_skip" in self._run(monitor), skipped)
@@ -985,7 +974,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
         for held, continued in ((self.ITEM, True), (0, False), (self.ITEM + 1, False)):
             with self.subTest(held=held):
                 self._reset()
-                monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.OTHER))
+                monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.OTHER))
                 monitor.st.held_item_id = held
 
                 self.assertEqual("do_skip" not in self._run(monitor), continued)
@@ -1004,7 +993,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
                 with self.subTest(instance=instance, wishes=wishes, disabled=disabled, default=default):
                     self._reset()
                     self._tables(disabled=disabled, default=default)
-                    monitor = self._monitor(instance_type=instance, murderer="マーダー", wishes=wishes)
+                    monitor = self._monitor(instance_type=instance, murderer="マーダー", mine=wishes)
 
                     started = self._run(monitor)
 
@@ -1020,7 +1009,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
                 self._reset()
                 self._tables(disabled=disabled, default=default)
                 monitor = self._monitor(skip_rounds={"Sabotage"}, murderer="マーダー",
-                                        wishes=self._wishing(self.MOPE))
+                                        mine=self._wishing(self.MOPE))
 
                 started = self._run(monitor)
 
@@ -1030,7 +1019,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
     def test_the_skip_round_setting_is_still_overridden_by_the_default_table(self):
         """既存の決まり（GS）: 自爆の指定でも、その窓のデフォ続行にあれば続行"""
         self._tables(default=[self.MOPE])
-        monitor = self._monitor(skip_rounds={"Sabotage"}, murderer="マーダー", wishes=self._wishing(self.OTHER))
+        monitor = self._monitor(skip_rounds={"Sabotage"}, murderer="マーダー", mine=self._wishing(self.OTHER))
 
         started = self._run(monitor)
 
@@ -1040,7 +1029,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
     def test_hands_free_still_self_destructs_at_once(self):
         SharedState.set_hands_free(True)
         self._tables(default=[self.MOPE])
-        monitor = self._monitor(murderer="マーダー", wishes=self._wishing(self.MOPE))
+        monitor = self._monitor(murderer="マーダー", mine=self._wishing(self.MOPE))
         monitor.st.item_id = 0
 
         started = self._run(monitor)
@@ -1053,10 +1042,10 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
     def test_an_all_continue_window_never_self_destructs(self):
         for disabled, default in (([], []), ([self.MOPE], []), ([], [self.UNRELATED])):
             for wishes in (self._wishing(self.MOPE), self._wishing(self.OTHER)):
-                with self.subTest(disabled=disabled, default=default, wishes=wishes):
+                with self.subTest(disabled=disabled, default=default, mine=wishes):
                     self._reset()
                     self._tables(disabled=disabled, default=default)
-                    monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー", wishes=wishes)
+                    monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー", mine=wishes)
 
                     started = self._run(monitor)
 
@@ -1073,7 +1062,7 @@ class TestPrivateSabotageContinueTables(unittest.TestCase):
 
     def test_an_all_continue_window_continues_as_a_listed_round_on_a_default_hit(self):
         self._tables(default=[self.MOPE])
-        monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー", wishes=self._wishing(self.OTHER))
+        monitor = self._monitor(continue_rounds={"Sabotage"}, murderer="マーダー", mine=self._wishing(self.OTHER))
 
         started = self._run(monitor)
 
@@ -1129,7 +1118,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
 
     def _continues(self, keep, ids=None, **tables):
         self._tables(**tables)
-        plan = self._both_ways(self._monitor(wishes={}, keep=keep), ids)
+        plan = self._both_ways(self._monitor(me="", keep=keep), ids)
         self.assertEqual(plan[0], "list", plan)
         self.assertFalse(plan[2], "DTM/Waldo ではない")
         return plan[1]
@@ -1162,9 +1151,9 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
         for itype in sorted(config.JUDGE_LIKE_INSTANCES):
             with self.subTest(itype=itype):
                 self._tables()
-                monitor = self._monitor(instance_type=itype, wishes={}, keep=self._list(star=[self.MOPE]))
+                monitor = self._monitor(instance_type=itype, me="", keep=self._list(star=[self.MOPE]))
                 self.assertEqual(self._both_ways(monitor), ("list", True, False))
-                monitor = self._monitor(instance_type=itype, wishes={},
+                monitor = self._monitor(instance_type=itype, me="",
                                         keep=self._list(star=[self.MOPE], murder=[self.MOPE]))
                 self.assertEqual(self._both_ways(monitor), ("list", False, False))
 
@@ -1189,7 +1178,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
         """デフォ続行の Murder が重なった後の Murder の枠ではなく、重ねる前のリストの Murder を読む"""
         keep = self._list(star=[self.MOPE])
         self._tables(default_murder=[self.MOPE])
-        monitor = self._monitor(wishes={}, keep=keep)
+        monitor = self._monitor(me="", keep=keep)
         self.assertIn(self.MOPE, monitor._keep_on()[self.MURDER])
         self.assertNotIn(self.MURDER, monitor._keep_on_base())
         self.assertEqual(self._both_ways(monitor), ("list", True, False))
@@ -1208,7 +1197,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
             item_rules=(Rule(5, "無", ContinueTable.KEEP),)))
         for held, expected in ((5, False), (0, True)):
             with self.subTest(held=held):
-                monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE]))
+                monitor = self._monitor(me="", keep=self._list(star=[self.MOPE]))
                 monitor.st.held_item_id = held
                 self.assertEqual(self._both_ways(monitor)[1], expected)
 
@@ -1226,7 +1215,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
                 self.thread.reset_mock()
                 self.play.reset_mock()
                 SharedState.continue_round_reset()
-                monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE]))
+                monitor = self._monitor(me="", keep=self._list(star=[self.MOPE]))
                 started = self._run(monitor, murderer_first)
                 self.assertNotIn("do_skip", started)
                 self.assertTrue(monitor.st.is_continue_round)
@@ -1239,7 +1228,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
                 self.thread.reset_mock()
                 self.play.reset_mock()
                 SharedState.continue_round_reset()
-                monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE], murder=[self.MOPE]))
+                monitor = self._monitor(me="", keep=self._list(star=[self.MOPE], murder=[self.MOPE]))
                 started = self._run(monitor, murderer_first)
                 self.assertIn("do_skip", started)
                 self.assertFalse(monitor.st.is_continue_round)
@@ -1258,7 +1247,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
             for keep in ({}, self._list(murder=[terror]), self._list(star=[terror], murder=[terror]),
                          self._list(star=[terror])):
                 with self.subTest(terror=terror, held=held, keep=keep):
-                    monitor = self._monitor(wishes={}, keep=keep, cancel_afk_wins=3)
+                    monitor = self._monitor(me="", keep=keep, cancel_afk_wins=3)
                     monitor.st.held_item_id = held
                     plan = self._both_ways(monitor, [terror])
                     self.assertEqual(plan[2], expected_open, "DTM/Waldo の判定はリストで変わらない")
@@ -1270,7 +1259,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
         for keep, expected in ((self._list(murder=[config.DTM_ID]), False),
                                (self._list(star=[config.DTM_ID], murder=[config.DTM_ID]), False),
                                (self._list(star=[config.DTM_ID]), True), ({}, False)):
-            monitor = self._monitor(wishes={}, keep=keep, cancel_afk_wins=3)
+            monitor = self._monitor(me="", keep=keep, cancel_afk_wins=3)
             monitor.st.open_special_round_wins = 3
             self.assertEqual(self._both_ways(monitor, [config.DTM_ID]), ("list", expected, False))
 
@@ -1280,7 +1269,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
             with self.subTest(table=table):
                 self._tables(**table)
                 keep = self._list(star=[self.MOPE, self.OTHER], murder=[self.MOPE])
-                monitor = self._monitor(wishes={}, keep=keep)
+                monitor = self._monitor(me="", keep=keep)
                 before = (copy.deepcopy(keep), copy.deepcopy(monitor._keep_on()),
                           copy.deepcopy(monitor._keep_on_base()))
                 keep_on = monitor._keep_on()
@@ -1296,7 +1285,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
     def test_the_decision_gets_a_copy_with_the_round_name_of_the_star(self):
         self._tables()
         keep = self._list(star=[self.MOPE, self.OTHER], murder=[self.MOPE])
-        monitor = self._monitor(wishes={}, keep=keep)
+        monitor = self._monitor(me="", keep=keep)
         with patch.object(RoundDecision, "decide_killers", wraps=RoundDecision.decide_killers) as decide:
             self._set(monitor)
         args = decide.call_args.args
@@ -1308,7 +1297,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
 
     def test_other_rounds_get_the_list_as_before(self):
         keep = {"Classic/クラシック": {self.MOPE}, self.MURDER: {self.MOPE}}
-        monitor = self._monitor(wishes={}, keep=keep)
+        monitor = self._monitor(me="", keep=keep)
         monitor.st.round_type = "Classic"
         monitor.st.terror_ids = [self.MOPE]
         with patch.object(RoundDecision, "decide_killers", wraps=RoundDecision.decide_killers) as decide:
@@ -1323,17 +1312,17 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
         for itype in (config.INSTANCE_HOSHIIMO, config.INSTANCE_YAKIIMO):
             with self.subTest(itype=itype):
                 self._tables()
-                monitor = self._monitor(instance_type=itype, wishes={}, keep=keep)
+                monitor = self._monitor(instance_type=itype, me="", keep=keep)
                 with patch.object(monitor, "_group_decision", return_value=GroupRound.NORMAL):
                     self.assertEqual(self._both_ways(monitor), ("list", False, False))
 
     def test_the_host_wish_path_is_unchanged(self):
         self._tables()
-        wanted = self._monitor(murderer="マーダー", wishes={"ほかのひと": {self.STAR: {self.MOPE}}})
+        wanted = self._monitor(murderer="マーダー", mine={self.STAR: {self.MOPE}})
         self.assertEqual(self._both_ways(wanted), ("group", GroupRound.WANTED))
-        murder = self._monitor(murderer="マーダー", wishes={"マーダー": {self.MURDER: {self.MOPE}}})
+        murder = self._monitor(murderer="マーダー", me="マーダー", mine={self.MURDER: {self.MOPE}})
         self.assertEqual(self._both_ways(murder), ("group", GroupRound.SKIP))
-        nobody = self._monitor(murderer="マーダー", wishes={"ほかのひと": {self.STAR: {self.OTHER}}})
+        nobody = self._monitor(murderer="マーダー", mine={self.STAR: {self.OTHER}})
         self.assertEqual(self._both_ways(nobody), ("group", GroupRound.SKIP))
 
     # ── 12: 先に効く決まり ──────────────────────
@@ -1345,7 +1334,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
                     self._tables(**table)
                     self.thread.reset_mock()
                     SharedState.continue_round_reset()
-                    monitor = self._monitor(wishes={}, keep=keep, continue_rounds={"Sabotage"})
+                    monitor = self._monitor(me="", keep=keep, continue_rounds={"Sabotage"})
                     plan = self._both_ways(monitor)
                     self.assertNotEqual(LogMonitor.LogMonitor._outcome(plan), "skip", plan)
                     started = self._run(monitor)
@@ -1353,22 +1342,22 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
 
     def test_an_all_continue_window_continues_a_listed_star(self):
         self._tables()
-        monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE]), continue_rounds={"Sabotage"})
+        monitor = self._monitor(me="", keep=self._list(star=[self.MOPE]), continue_rounds={"Sabotage"})
         self.assertEqual(self._both_ways(monitor), ("list", True, False))
-        monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE], murder=[self.MOPE]),
+        monitor = self._monitor(me="", keep=self._list(star=[self.MOPE], murder=[self.MOPE]),
                                 continue_rounds={"Sabotage"})
         self.assertEqual(self._both_ways(monitor), ("continue_rounds",))
 
     def test_hands_free_and_the_skip_setting_come_first(self):
         self._tables()
         keep = self._list(star=[self.MOPE])
-        monitor = self._monitor(wishes={}, keep=keep, skip_rounds={"Sabotage"})
+        monitor = self._monitor(me="", keep=keep, skip_rounds={"Sabotage"})
         self.assertEqual(self._both_ways(monitor), ("round_skip",))
         self._tables(default_star=[self.MOPE])
         self.assertEqual(self._both_ways(monitor), ("list", True, False), "デフォ続行の Star が先（GS）")
         self._tables()
         SharedState.set_hands_free(True)
-        monitor = self._monitor(wishes={}, keep=keep)
+        monitor = self._monitor(me="", keep=keep)
         monitor.st.item_id = 0
         self.assertEqual(self._both_ways(monitor)[0], "hands_free")
 
@@ -1381,7 +1370,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
             with self.subTest(tag=tag):
                 self.thread.reset_mock()
                 SharedState.continue_round_reset()
-                monitor = self._monitor(wishes={}, keep=keep)
+                monitor = self._monitor(me="", keep=keep)
                 self._run(monitor)
                 lines = [m for m in monitor.logs if "判定" in m]
                 self.assertEqual(len(lines), 1, monitor.logs)
@@ -1392,7 +1381,7 @@ class TestPrivateSabotageListSlots(unittest.TestCase):
 
     def test_the_round_type_stored_in_the_state_stays_sabotage(self):
         self._tables()
-        monitor = self._monitor(wishes={}, keep=self._list(star=[self.MOPE]))
+        monitor = self._monitor(me="", keep=self._list(star=[self.MOPE]))
         self._run(monitor)
         self.assertEqual(monitor.st.round_type, "Sabotage")
 
@@ -1856,8 +1845,6 @@ class TestEightPagesPages(unittest.TestCase):
     REAL = {50: 135, 59: 39, 55: 85, 46: 172}      # ページ番号 → ToN ListTool の番号（実ログと ListTool の履歴で確かめた対応）
 
     def setUp(self):
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         SharedState.continue_round_reset()
         self.addCleanup(SharedState.continue_round_reset)
 
@@ -1984,7 +1971,6 @@ class TestEightPagesPages(unittest.TestCase):
     def test_the_group_always_continue_still_wins_for_an_unregistered_page(self):
         monitor = self._monitor({})
         monitor.st.instance_type = config.INSTANCE_HOSHIIMO
-        SharedState.set_list_source("host")
 
         started, _sent, play = self._run(
             monitor, "Killers have been set - 70 1 0 // Round type is 8 Pages")
@@ -2018,14 +2004,13 @@ class TestRoundDecision(unittest.TestCase):
 
 
 
-class TestGroupListStatePolled(unittest.TestCase):
-    """主催リストの喪失/復帰は、ラウンドを待たずに監視ループで拾う"""
+class TestLoopChecks(unittest.TestCase):
+    """監視ループの見回り（0.3 秒ごと）。ほかの人の確認が失敗してもループは続く"""
 
     def setUp(self):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -2034,155 +2019,15 @@ class TestGroupListStatePolled(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source(None)
 
-    def _monitor(self, instance_type=config.INSTANCE_HOSHIIMO, voice="lost.mp3"):
-        cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3",
-                           voice_list_lost=voice)
+    def _monitor(self, instance_type=config.INSTANCE_HOSHIIMO):
+        cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3")
         monitor = LogMonitor.LogMonitor(cfg, {}, lambda _m: None, window_idx=1)
         monitor.st.instance_type = instance_type
         monitor.logs = []
         monitor.logger = monitor.logs.append
         return monitor
 
-    def _tick(self, monitor):
-        with patch.object(PlaySound, "play_sound") as mock_play:
-            monitor._check_group_list_state()
-        self.played = mock_play
-        return mock_play
-
-    def _lost(self, monitor):
-        return [m for m in monitor.logs if "主催リストが取れません" in m]
-
-    def _back(self, monitor):
-        return [m for m in monitor.logs if "主催リストが戻りました" in m]
-
-    def test_a_lost_list_is_announced_without_a_round(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-
-        self._tick(monitor)
-
-        self.assertEqual(len(self._lost(monitor)), 1, monitor.logs)
-        self.played.assert_called_once_with("lost.mp3", kind="list_lost")
-
-    def test_ticking_again_stays_quiet(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-
-        for _ in range(5):
-            self._tick(monitor)
-
-        self.assertEqual(len(self._lost(monitor)), 1, monitor.logs)
-        self.played.assert_not_called()
-
-    def test_recovery_is_announced(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-
-        SharedState.set_list_source("host")
-        self._tick(monitor)
-
-        self.assertEqual(len(self._back(monitor)), 1, monitor.logs)
-        self.assertFalse(monitor.st.list_lost_notified)
-
-    def test_ticking_after_recovery_stays_quiet(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-        SharedState.set_list_source("host")
-        self._tick(monitor)
-
-        for _ in range(5):
-            self._tick(monitor)
-
-        self.assertEqual(len(self._back(monitor)), 1, monitor.logs)
-
-    def test_losing_it_twice_announces_twice(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-        SharedState.set_list_source("host")
-        self._tick(monitor)
-        SharedState.set_list_source("tnl")
-
-        self._tick(monitor)
-
-        self.assertEqual(len(self._lost(monitor)), 2, monitor.logs)
-        self.played.assert_called_once_with("lost.mp3", kind="list_lost")
-
-    def test_a_solo_private_window_is_untouched(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor(config.INSTANCE_PRIVATE)
-        monitor.st.local_user_id = "usr_me"
-        monitor.st.players = {"usr_me"}
-        monitor.st.players_known = True
-
-        for _ in range(3):
-            self._tick(monitor)
-
-        self.assertEqual(monitor.logs, [])
-        self.played.assert_not_called()
-        self.assertFalse(monitor.st.list_lost_notified)
-
-    def test_it_fires_mid_round_too(self):
-        """ラウンド進行中に落ちてもその場で鳴らす"""
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        monitor.st.in_round = True
-        monitor.st.round_type = "Classic"
-        monitor.st.terror_ids = [99]
-
-        self._tick(monitor)
-
-        self.assertEqual(len(self._lost(monitor)), 1, monitor.logs)
-
-    def test_hands_free_is_silent_but_still_logs(self):
-        SharedState.set_hands_free(True)
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-
-        with patch.object(LogMonitor.LogMonitor, "_hands_free", return_value=True):
-            self._tick(monitor)
-
-        self.played.assert_not_called()
-        self.assertEqual(len(self._lost(monitor)), 1, monitor.logs)
-
-    # ── _on_killers 側との関係 ───────────────
-    def test_on_killers_does_not_announce_twice(self):
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-
-        with patch.object(LogMonitor.threading, "Thread"), \
-             patch.object(PlaySound, "play_sound") as mock_play:
-            monitor.st.in_round = True
-            monitor.st.round_type = "Bloodbath"
-            monitor._on_killers([1, 2, 3], "Bloodbath", revealed=False)
-
-        self.assertEqual(len(self._lost(monitor)), 1, monitor.logs)
-        mock_play.assert_not_called()
-
-    def test_the_on_killers_guard_still_stops_the_round(self):
-        """通知を早めても、手を止めているのは判定時点のガードのまま"""
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        self._tick(monitor)
-
-        with patch.object(LogMonitor.threading, "Thread") as mock_thread, \
-             patch.object(PlaySound, "play_sound"):
-            monitor.st.in_round = True
-            monitor.st.round_type = "Bloodbath"
-            monitor._on_killers([1, 2, 3], "Bloodbath", revealed=False)
-
-        self.assertEqual([c.kwargs["target"].__func__.__name__
-                          for c in mock_thread.call_args_list
-                          if "target" in c.kwargs], [])
-        self.assertFalse(monitor.st.is_continue_round)
-
-    # ── ループが止まらないこと ─────────────────
     def test_the_loop_survives_a_failing_check(self):
         monitor = self._monitor()
         monitor._running = True
@@ -2200,13 +2045,13 @@ class TestGroupListStatePolled(unittest.TestCase):
             log.write_text("", encoding="utf-8")
             monitor.cfg.log_path = log
             with patch.object(config, "LOG_POLL_INTERVAL", 0), \
-                 patch.object(monitor, "_check_group_list_state", boom), \
+                 patch.object(monitor, "_check_others_warning", boom), \
                  patch.object(monitor, "_verify_access", return_value=True), \
                  patch.object(monitor, "_detect_instance_from_log"):
                 monitor._run()
 
         self.assertGreaterEqual(ticks["n"], 3, "例外のたびにループが回り続けること")
-        self.assertTrue(any("主催リストの確認に失敗" in m for m in monitor.logs),
+        self.assertTrue(any("ほかの人の確認に失敗" in m for m in monitor.logs),
                         monitor.logs)
 
     def test_the_loop_calls_it_every_tick(self):
@@ -2225,7 +2070,7 @@ class TestGroupListStatePolled(unittest.TestCase):
             log.write_text("", encoding="utf-8")
             monitor.cfg.log_path = log
             with patch.object(config, "LOG_POLL_INTERVAL", 0), \
-                 patch.object(monitor, "_check_group_list_state", count), \
+                 patch.object(monitor, "_check_others_warning", count), \
                  patch.object(monitor, "_verify_access", return_value=True), \
                  patch.object(monitor, "_detect_instance_from_log"):
                 monitor._run()
@@ -2262,7 +2107,7 @@ class TestGroupListStatePolled(unittest.TestCase):
             monitor.cfg.log_path = log
             with patch.object(config, "LOG_POLL_INTERVAL", 0), \
                  patch.object(monitor, "_process", side_effect=seen.append), \
-                 patch.object(monitor, "_check_group_list_state", tick), \
+                 patch.object(monitor, "_check_others_warning", tick), \
                  patch.object(monitor, "_verify_access", return_value=True), \
                  patch.object(monitor, "_detect_instance_from_log"):
                 monitor._run()
@@ -2514,7 +2359,6 @@ class TestSabotageStarAnnounces(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -2523,14 +2367,13 @@ class TestSabotageStarAnnounces(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source(None)
 
-    def _monitor(self, instance_type=config.INSTANCE_HOSHIIMO, wishes=None):
+    def _monitor(self, instance_type=config.INSTANCE_HOSHIIMO, mine=None):
+        """mine は自分（みているひと）のツールの続行リスト。マーダーは別の人（ソノア7）"""
         cfg = WindowConfig(do_skip=True, voice_continue="continue.mp3")
         monitor = LogMonitor.LogMonitor(
-            cfg, {}, lambda _m: None, window_idx=1,
-            host_wishes=wishes if wishes is not None
-            else {"みているひと": {self.STAR: {5}}})
+            cfg, mine if mine is not None else {self.STAR: {5}}, lambda _m: None, window_idx=1)
+        monitor.st.local_player_name = "みているひと"
         monitor.st.instance_type = instance_type
         monitor.st.in_round = True
         monitor.st.round_type = "Sabotage"
@@ -2637,11 +2480,11 @@ class TestSabotageStarAnnounces(unittest.TestCase):
         self.assertFalse(handled, "NORMAL のまま（通常判定で鳴る）")
 
     # ── 後始末 ───────────────────────────────
-    def _next_round(self, monitor, round_type, ids, wishes=None):
+    def _next_round(self, monitor, round_type, ids, mine=None):
         monitor.st.round_type = round_type
         monitor.st.terror_ids = list(ids)
-        if wishes is not None:
-            monitor.host_wishes = wishes
+        if mine is not None:
+            monitor.keepOn_set = mine
         with patch.object(LogMonitor.threading, "Thread"), \
              patch.object(PlaySound, "play_sound"):
             return monitor._apply_group_decision(round_type)
@@ -2705,13 +2548,11 @@ class TestContinueRoundsByType(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
     def tearDown(self):
         self._stats.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
@@ -3247,22 +3088,20 @@ class TestLogMonitorGroupRules(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")   # グループ判定は主催リストが前提
         self._stats_patcher = patch.object(ConnectDB, "register_round")
         self._stats_patcher.start()
 
     def tearDown(self):
         self._stats_patcher.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
 
     def _monitor(self, *, do_skip=True, keep_on=None,
-                 instance_type=config.INSTANCE_HOSHIIMO, host_wishes=None):
+                 instance_type=config.INSTANCE_HOSHIIMO):
         cfg = WindowConfig(do_skip=do_skip, voice_continue="continue.mp3")
         monitor = LogMonitor.LogMonitor(cfg, keep_on or {}, lambda _msg: None,
-                                        window_idx=1, host_wishes=host_wishes)
+                                        window_idx=1)
         monitor.st.instance_type = instance_type
         monitor.st.in_round = True
         return monitor

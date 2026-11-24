@@ -176,12 +176,6 @@ class TestJudging(_AchCase):
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.SKIP)
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.decide(config.INSTANCE_PRIVATE, **args))
 
-    def test_the_host_list_is_required_before_skipping_with_others_present(self):
-        for itype in (config.INSTANCE_PRIVATE, ACH, config.INSTANCE_OTHER_GROUP):
-            monitor = self._ach({}, itype=itype)
-            monitor._others_present = lambda: True
-            self.assertEqual(monitor._needs_host_list(), itype != config.INSTANCE_OTHER_GROUP, itype)
-
     def test_hands_free_is_not_effective(self):
         SharedState.set_hands_free(True)
         monitor = self._ach({KEY: {7}})

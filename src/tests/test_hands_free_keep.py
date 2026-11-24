@@ -12,8 +12,6 @@ PLUSH = 70                                  # テスト中は item.json が空�
 
 class _Base(unittest.TestCase):
     def setUp(self):
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.continue_round_reset)
         self._start(patch.object(ConnectDB, "register_round"))

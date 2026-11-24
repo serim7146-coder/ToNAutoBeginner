@@ -1,5 +1,5 @@
 """FO（依頼者 2026-10-16「CPU を減らす 3 件、全部いいと思います」）:
-① プロセスの一覧を取る回数を減らす（ProcessCheck.RunningNamesCache・主催リストの元と外部ツールのボタンで共有）
+① プロセスの一覧を取る回数を減らす（ProcessCheck.RunningNamesCache・外部ツールのボタンが使う）
 ② OSC の受信（固定ポート）で速さと接地以外は解析しない
 ③ 画面（Tk）のスレッドの内訳を [CPU] の行に出す（UiInbox・TaskStats.tk_timed）
 本物のプロセスの一覧・OSC・入力は使わない（一覧・生死・時計・ソケットは偽物）"""
@@ -339,26 +339,10 @@ class TestPidHelpers(unittest.TestCase):
 
 # ── ① 画面 ─────────────────────────────
 class TestTheGuiUsesTheSharedCache(unittest.TestCase):
-    def test_the_host_source_asks_the_shared_cache_and_not_the_list(self):
-        fake = FakeProcessCache(running=False)
-        app = types.SimpleNamespace(_process_cache=fake)
-        with patch.object(ProcessCheck, "is_process_running", side_effect=AssertionError("一覧を直に取った")), \
-             patch.object(ProcessCheck, "running_names", side_effect=AssertionError("一覧を直に取った")):
-            result = mainGUI.App._read_host_source(app)
-        self.assertEqual(result, ("lost", "ToN ListTool が起動していません"))
-        self.assertEqual(fake.watched, [config.TON_LISTTOOL_PROCESS])
-
-    def test_a_cache_that_cannot_list_is_a_lost_list_tool(self):
-        """一覧が取れない（watch が False）なら、今までの is_process_running と同じ「起動していません」"""
-        cache, world, _ = _cache(_World())
-        world.fail_list = True
-        app = types.SimpleNamespace(_process_cache=cache)
-        self.assertEqual(mainGUI.App._read_host_source(app)[0], "lost")
-
     def test_the_app_has_one_cache(self):
         source = Path("mainGUI.py").read_text(encoding="utf-8")
         self.assertEqual(source.count("ProcessCheck.RunningNamesCache()"), 1)
-        self.assertIn("self._process_cache.watch(config.TON_LISTTOOL_PROCESS)", source)
+        self.assertNotIn("TON_LISTTOOL_PROCESS", source)
         self.assertIn("self._process_cache.names(max_age=config.PROCESS_LIST_MIN_SEC)", source)
 
     def _poll_buttons(self, app):
@@ -382,20 +366,15 @@ class TestTheGuiUsesTheSharedCache(unittest.TestCase):
         self.assertEqual(fake.names_asked, [config.PROCESS_LIST_MIN_SEC])
         self.assertEqual(got, [("finish", ({first: True, second: False},))])
 
-    def test_one_list_for_the_host_poll_and_the_buttons(self):
-        """3 秒ごとの 2 つの見張りを 10 分（200 回ずつ）回しても、一覧は 60 回以内（10 秒に 1 回）"""
+    def test_one_list_for_the_buttons(self):
+        """3 秒ごとのボタンの見張りを 10 分（200 回）回しても、一覧は 60 回以内（10 秒に 1 回）"""
         cache, world, clock = _cache(_World({LIST_TOOL: {10}, "savemanager.exe": {20}}))
-        app = types.SimpleNamespace(_process_cache=cache, tool_rows=[self._row(r"D:\tools\ToN_ListTool.exe")])
-        with tempfile.TemporaryDirectory() as tmp,              patch.object(config, "HOST_STATE_PATH", str(Path(tmp) / "none.sqlite3")):   # 本物の ListTool のファイルは読まない
-            for _ in range(200):
-                result = mainGUI.App._read_host_source(types.SimpleNamespace(_process_cache=cache))
-                self._poll_buttons(app)
-                clock.now += 3.0
-        self.assertEqual(result[0], "lost")
-        self.assertIn("がありません", result[1], "プロセスは居る。ファイルが無いだけ")
+        app = types.SimpleNamespace(_process_cache=cache, tool_rows=[self._row(r"D:	ools\ToN_ListTool.exe")])
+        for _ in range(200):
+            self._poll_buttons(app)
+            clock.now += 3.0
         self.assertLessEqual(world.list_calls, 60)
-        self.assertEqual(world.list_calls, 50, "3 秒ごとの確認だと 10 秒を超える最初の確認（12 秒おき）で取り直す。"
-                                               "主催リストの元は生死だけ")
+        self.assertEqual(world.list_calls, 50, "3 秒ごとの確認だと 10 秒を超える最初の確認（12 秒おき）で取り直す")
 
 
 # ── ② OSC ─────────────────────────────
@@ -676,15 +655,14 @@ class TestTheTimedPeriodicFunctions(unittest.TestCase):
     def _counted(self, name):
         return TaskStats._tk.get(name, [0, 0.0])[0]
 
-    def test_the_two_polls_and_the_log(self):
+    def test_the_poll_and_the_log(self):
         app = MagicMock()
         app.tool_rows = []
         with patch.object(DebugLog, "write"):
             mainGUI.App._log_memory(app)        # 先に（snapshot が集計を空にするので）
-        mainGUI.App._poll_host_save(app)
         mainGUI.App._poll_tool_buttons(app)
-        self.assertEqual([self._counted(n) for n in ("_poll_host_save", "_poll_tool_buttons", "_log_memory")],
-                         [1, 1, 1])
+        self.assertEqual([self._counted(n) for n in ("_poll_tool_buttons", "_log_memory")],
+                         [1, 1])
 
     def test_the_report_dialog_cooldown(self):
         dialog = MagicMock()
@@ -700,12 +678,12 @@ class TestTheTimedPeriodicFunctions(unittest.TestCase):
         self.assertEqual(self._counted("_draw_round_chart"), 1)
 
     def test_they_keep_their_names_for_the_task_stats_and_logs(self):
-        for func in (mainGUI.App._poll_host_save, mainGUI.App._poll_tool_buttons, mainGUI.App._log_memory,
+        for func in (mainGUI.App._poll_tool_buttons, mainGUI.App._log_memory,
                      mainGUI.ReportDialog._refresh_cooldown, StatisticsGUI.StatisticsWindow._draw_round_chart):
             self.assertTrue(hasattr(func, "__wrapped__"), func.__name__)
 
     def test_only_the_tk_thread_functions_are_decorated(self):
         """裏のスレッドで走る work（_off_gui に渡すもの）には付けない（別のスレッドの CPU を画面に足さない）"""
         source = Path("mainGUI.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count("@TaskStats.tk_timed"), 4)
+        self.assertEqual(source.count("@TaskStats.tk_timed"), 3)
         self.assertEqual(Path("StatisticsGUI.py").read_text(encoding="utf-8").count("@TaskStats.tk_timed"), 1)

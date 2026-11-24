@@ -205,7 +205,6 @@ class TestVolumeTargetsInRounds(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         for p in (patch.object(ConnectDB, "register_round"),
                   patch.object(LogMonitor.threading, "Thread"),
                   patch.object(PlaySound, "play_sound"),
@@ -213,7 +212,6 @@ class TestVolumeTargetsInRounds(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
 
     def _monitor(self, keep_on=None):
         cfg = WindowConfig(do_skip=True, cancel_afk_wins=3, voice_continue="continue.mp3")
@@ -609,13 +607,11 @@ class TestTerrorNameAlwaysLogged(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.set_hands_free(False)
         SharedState.continue_round_reset()
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
     def tearDown(self):
         self._stats.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.set_hands_free(False)
         SharedState.continue_round_reset()
@@ -945,13 +941,11 @@ class TestLogMonitorPerWindowInstanceType(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")   # グループ判定は主催リストが前提
         self._stats_patcher = patch.object(ConnectDB, "register_round")
         self._stats_patcher.start()
 
     def tearDown(self):
         self._stats_patcher.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)

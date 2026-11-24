@@ -555,7 +555,6 @@ class TestRecordingHooks(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         for p in (patch.object(ConnectDB, "register_round"),
                   patch.object(LogMonitor.threading, "Thread"),
                   patch.object(PlaySound, "play_sound")):
@@ -567,7 +566,6 @@ class TestRecordingHooks(unittest.TestCase):
         self.addCleanup(patch.stopall)
         self.addCleanup(SharedState.continue_round_reset)
         self.addCleanup(SharedState.set_hands_free, False)
-        self.addCleanup(SharedState.set_list_source, None)
 
     def _monitor(self, keep_on=None, round_type="Classic", fog=False,
                  instance_type=config.INSTANCE_PRIVATE):

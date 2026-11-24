@@ -1,5 +1,3 @@
-import os
-import hashlib
 import json
 import platform
 import sys
@@ -60,62 +58,6 @@ except ImportError:
 
 
 # ── 設定ファイル（前回のtnlパス等の永続化） ──────
-def _file_stamp(path):
-    """変更検出用の (mtime, size)。読めなければ None（無いことも状態のうち）"""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return (stat.st_mtime, stat.st_size)
-
-
-def _user_save_digest(path, raw=None):
-    """user_save.json の、読んでいる中身（last_active・accounts）のダイジェスト。ToN ListTool は数秒おきに
-    updated_at だけ書き直すので、時刻では毎回「変わった」になる（FT）。読めない・壊れている → _file_stamp(path)
-
-    raw（読んだバイト列）が渡されたら、それを解析する（ファイルは開かない）。無ければ開いて読む。
-    どちらも f.read() で一気に読んで閉じてから解析する——ToN ListTool は一時ファイルから os.replace で
-    保存するので、こちらが開いている間に重なると「続行リストを保存できませんでした」になる（GU）"""
-    try:
-        if raw is None:
-            with open(path, "rb") as f:
-                raw = f.read()
-        raw = json.loads(raw)
-        picked = json.dumps({"last_active": raw.get("last_active"), "accounts": raw.get("accounts")},
-                            sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return ("digest", hashlib.sha1(picked.encode("utf-8")).hexdigest())
-    except Exception:
-        return _file_stamp(path)
-
-
-def _read_user_save(path, cache):
-    """user_save.json を読む。戻り値は (stamp, ダイジェスト, 読んだバイト列)。前回の cache と
-    (mtime, size) が同じなら開かずに cache を返す。開くときは f.read() で一気に読んですぐ閉じる
-    （開いている時間と回数を減らす。ListTool の保存と重なりにくくする: GU）。
-    読めなかったときのバイト列は None（ダイジェストは _file_stamp(path)）"""
-    stamp = _file_stamp(path)
-    # 無いファイルの stamp は None。無いものは開いても失敗するだけなので、覚えには使わない
-    if cache is not None and stamp is not None and cache[0] == stamp:
-        return cache
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-    except OSError:
-        raw = None
-    digest = _user_save_digest(path, raw) if raw is not None else _file_stamp(path)
-    return (stamp, digest, raw)
-
-
-def _first_existing(path: str, legacy: str) -> str:
-    """新しい場所にあればそれ、無くて前の場所にあればそちら、どちらも無ければ新しい場所（GF）。
-    ToN ListTool 2.17 で保存先が state\\・lists\\ の下へ移った。前の直下は残っていれば読む"""
-    if os.path.exists(path):
-        return path
-    if os.path.exists(legacy):
-        return legacy
-    return path
-
-
 def exclusive_check(checked, other):
     """片方を入れたら、もう片方の同じラウンドを外す"""
     if checked.get():
@@ -1435,7 +1377,7 @@ class App(tk.Tk):
     def _shared_lists(self) -> MatchTNL.SharedLists:
         lists = self.__dict__.get("lists")
         if lists is None:
-            lists = self.__dict__["lists"] = MatchTNL.SharedLists(participants=set())
+            lists = self.__dict__["lists"] = MatchTNL.SharedLists()
         return lists
 
     @property
@@ -1446,44 +1388,12 @@ class App(tk.Tk):
     def keepOn_set(self, value: dict):
         self._shared_lists().keep_on = value
 
-    @property
-    def host_wishes(self) -> dict:
-        return self._shared_lists().wishes
-
-    @host_wishes.setter
-    def host_wishes(self, value: dict):
-        self._shared_lists().wishes = value
-
-    @property
-    def host_participants(self):
-        return self._shared_lists().participants
-
-    @host_participants.setter
-    def host_participants(self, value):
-        self._shared_lists().participants = value
-
-    @property
-    def host_tabs(self) -> dict:
-        return self._shared_lists().tabs
-
-    @host_tabs.setter
-    def host_tabs(self, value: dict):
-        self._shared_lists().tabs = value
-
-    @property
-    def host_self(self):
-        return self._shared_lists().host_self
-
-    @host_self.setter
-    def host_self(self, value):
-        self._shared_lists().host_self = value
-
     def __init__(self):
         super().__init__()
         # 別のスレッドからの画面の更新はここへ（FC。Tk はこのスレッドでだけ呼ぶ）。何かがログを書く前に作る
         self._inbox = UiInbox.UiInbox(self)
         self._inbox.start()
-        # プロセスの一覧は 2 つの見張り（主催リストの元・外部ツールのボタン）で共有する（FO）
+        # 外部ツールのボタンが使うプロセスの一覧（FO）
         self._process_cache = ProcessCheck.RunningNamesCache()
 
         icon_path = resource_path("assets/ToNAutoBeginnerIcon.ico")
@@ -1507,17 +1417,14 @@ class App(tk.Tk):
         # 開かずに起動したとき3が出てしまう。無ければ None
         self._win_count_pref: int | None = None
         # 続行リスト一式。全窓の LogMonitor が同じものを持つ。中身は差し替えで更新する
-        # （keepOn_set・host_wishes・host_participants・host_tabs・host_self はこの属性の窓口）。
-        # 参加者（＋自分）の名前は host_wishes に待機も入るので区別する
-        self.lists = MatchTNL.SharedLists(participants=set())
-        self._host_save_stamp: tuple | None = None   # (st_mtime, st_size)
-        self._host_local_fail_stamp: tuple | None = None   # (stamp, 文言) 新形式を読めなかった stamp。同じ中身で解析し直さない
-        self._user_save_cache: tuple | None = None   # _read_user_save の前回の結果（裏スレッドだけが触る）
+        # （keepOn_set はこの属性の窓口）
+        self.lists = MatchTNL.SharedLists()
         self._dropped_logs: tuple | None = None      # 候補から外したログ（同じ内容なら黙る）
         self._capture_warned = False                 # キャプチャ除外の警告は1度だけ
-        self._host_loss_since: float | None = None   # 主催リストが取れなくなった時刻
-        self._host_loss_is_error = False             # その始まりが「読み込み失敗」だったか（戻ったときに debug.log へ）
-        self._host_last_error = ""                   # 読み込み失敗の最後の文言
+        # ほかの人がいるインスタンスの警告のポップアップ（画面のスレッドだけが触る）。閉じていれば作り直す
+        self._others_window = None
+        self._others_pending: list[str] = []         # ポップアップをまだ作れていない警告の行
+        self._others_retry_queued = False            # 作り直しの予約が入っているか
         self.monitors: list[LogMonitor.LogMonitor] = []
         self._window_table_windows: dict = {}      # (窓の番号, 種類) → 開いている窓の表の画面（GR）
         # 窓ごとの全窓フリーズの設定（窓の番号 → freeze_values()）。タブが無い窓の分もここに残す（窓数を減らして戻しても残る）
@@ -1578,7 +1485,6 @@ class App(tk.Tk):
         _remember_own_window(self)       # 録画中だけキャプチャから外すため
         Recorder.set_window_hider(self._set_own_windows_hidden)
         self._start_emergency_stop_polling()
-        self._start_host_save_polling()
         self._debug_environment()
         self._start_tool_poll()
         self._log_memory()
@@ -2669,7 +2575,6 @@ class App(tk.Tk):
         self.v_voice_item_lost    = tk.StringVar(value=config.VOICE_ITEM_LOST)
         self.v_voice_intermission = tk.StringVar(value=config.VOICE_INTERMISSION)
         self.v_voice_foxy         = tk.StringVar(value=config.VOICE_FOXY)
-        self.v_voice_list_lost    = tk.StringVar(value=config.VOICE_LIST_LOST)
         self.v_voice_murder       = tk.StringVar(value=config.VOICE_MURDER)          # EZ
         self.v_voice_sabotage     = tk.StringVar(value=config.VOICE_SABOTAGE)
         self.v_voice_cracked      = tk.StringVar(value=config.VOICE_CRACKED)
@@ -2696,7 +2601,6 @@ class App(tk.Tk):
                 ("アイテムロスト", self.v_voice_item_lost, "item_lost"),
                 ("Intermission", self.v_voice_intermission, "intermission"),
                 ("Evil Purple Foxy", self.v_voice_foxy, "foxy"),
-                ("主催リストが取れないとき", self.v_voice_list_lost, "list_lost"),
                 ("待機列", self.v_voice_queue, "queue"),
                 ("Sabotage murder", self.v_voice_murder, "murder"),
                 ("Sabotage star", self.v_voice_sabotage, "sabotage"),
@@ -3765,10 +3669,7 @@ class App(tk.Tk):
         return data, meta
 
     def _apply_own_list(self, log: bool = False):
-        """ツールの続行リストを、全窓の下のリストにして件数を出す。主催リストを使っている間は下のリストを
-        変えない（ツールの中のリストの中身だけ変わる）"""
-        if SharedState.get_list_source() == "host":
-            return
+        """ツールの続行リストを、全窓の下のリストにして件数を出す"""
         self._apply_keep_on(ContinueList.current())
         rounds, total = ContinueList.counts(self.keepOn_set)
         msg = f"{rounds}ラウンド / {total}件 続行対象"
@@ -3802,47 +3703,6 @@ class App(tk.Tk):
         """
         self.keepOn_set = dict(new_set)
 
-    def _apply_host_tabs(self, tabs_data: dict):
-        """タブごとの内訳を差し替える。版を上げて、窓側の対応づけ（名前の重なり）を計算し直させる"""
-        version = (self.host_tabs or {}).get("version", 0) + 1
-        self.host_tabs = {"version": version, "tabs": dict(tabs_data or {})}
-
-    def _apply_host_wishes(self, new_wishes: dict, participants=(), host_self=None):
-        """参加者別の希望・参加者の名前・主催者自身の名前を差し替える。
-        主催者自身の名前は、焼き芋・干し芋・private 相当の窓が主催者のリストを足すのに使う（代入だけ）"""
-        self.host_wishes = dict(new_wishes)
-        self.host_self = host_self
-        if getattr(self, "host_participants", None) is not None:
-            self.host_participants = set(participants)
-
-    def _start_host_save_polling(self):
-        self.after(int(config.HOST_SAVE_POLL_SEC * 1000), self._poll_host_save)
-
-    @TaskStats.tk_timed
-    def _poll_host_save(self):
-        """HOST_SAVE_POLL_SEC ごと。プロセスとファイルを読むのは裏のスレッド、結果を当てるのは
-        Tk のスレッド（緊急停止・画面を止めない）。次の予約は当て終えてから（読みが重なる
-        ことは無い）"""
-        def work():
-            try:
-                result = self._read_host_source()
-            except Exception:
-                DebugLog.exception("mainGUI._poll_host_save")
-                result = None
-            self._after_from_worker(self._finish_host_poll, result)
-        self._off_gui(work, "mainGUI._poll_host_save")
-
-    def _finish_host_poll(self, result):
-        try:
-            if result is not None:
-                self._apply_host_source(result)
-        except Exception:
-            DebugLog.exception("mainGUI._finish_host_poll")
-        try:
-            self.after(int(config.HOST_SAVE_POLL_SEC * 1000), self._poll_host_save)
-        except tk.TclError:
-            pass
-
     @staticmethod
     def _off_gui(work, name=None):
         """Tk のスレッドを止めずに work を走らせる（テストでは同じスレッドで走らせる）。
@@ -3855,180 +3715,6 @@ class App(tk.Tk):
             UiInbox.call_soon(self, func, *args)
         except (tk.TclError, RuntimeError):
             pass
-
-    def _fall_back_to_tnl(self, reason: str):
-        """続行リストの供給元をツールの続行リストに戻す（関数名は昔の .tnl のまま）。切り替わったときだけログを出す"""
-        if SharedState.get_list_source() == "tnl":
-            return
-        SharedState.set_list_source("tnl")
-        self._host_save_stamp = None
-        self._log(f"[続行リスト] ツールの続行リストへ切替（{reason}）")
-        # 参加者別の希望を残すと Sabotage の判定に古い希望が効いてしまう
-        self._apply_host_wishes({})
-        self._apply_host_tabs({})
-        # 主催リストが居座ったままだと「古いリストで判定しない」という目的を果たせない。
-        # ツールの続行リスト（GN）に戻す（未設定・空なら続行0件）
-        self._apply_own_list()
-
-    def _host_list_lost(self, reason: str):
-        """主催リストが取れない。続いたときだけツールの続行リストへ切り替える。
-
-        取れない理由（プロセスが見えない・host_save を stat できない・参加者0人）は
-        どれも一瞬だけ起きうる。1回で切り替えると、他の人がいる窓でだけ
-        「主催リストが取れません」が鳴る。猶予の間は前の主催リストを使い続ける。
-        まだ主催リストを使っていなければ、守るものが無いのですぐ切り替える。
-        猶予の間は画面に出さない（利用者が不安になる）。debug.log に 1 行だけ残す。
-        """
-        if SharedState.get_list_source() != "host":
-            self._fall_back_to_tnl(reason)
-            return
-        now = time.monotonic()
-        if getattr(self, "_host_loss_since", None) is None:
-            self._host_loss_since = now
-            self._host_loss_is_error = False
-            if config.HOST_LIST_LOSS_GRACE_SEC > 0:
-                DebugLog.write(f"[主催リスト] 一時的に取れません（猶予中）: {reason}")
-        if now - self._host_loss_since < config.HOST_LIST_LOSS_GRACE_SEC:
-            return
-        self._host_loss_since = None
-        self._host_loss_is_error = False
-        self._fall_back_to_tnl(reason)
-
-    def _host_read_failed(self, error: str):
-        """主催リストの読み込みが失敗した（ListTool が書いている最中など）。
-
-        猶予（_host_list_lost と同じ）の間は前の主催リストを使い続け、画面には出さない。
-        猶予を過ぎたらツールの続行リストへ切り替える（古い主催リストを使い続けない）。
-        主催リストを使っていないときは、守るものが無く、前のリストも無いので何もしない
-        （3秒ごとに同じ行が増えないよう debug.log にも書かない）。
-        """
-        if SharedState.get_list_source() != "host":
-            return
-        now = time.monotonic()
-        self._host_last_error = error
-        if getattr(self, "_host_loss_since", None) is None:
-            self._host_loss_since = now
-            self._host_loss_is_error = True
-            DebugLog.write(f"[主催リスト] 読み込み失敗（猶予中）: {error}")
-        if now - self._host_loss_since < config.HOST_LIST_LOSS_GRACE_SEC:
-            return
-        self._host_loss_since = None
-        self._host_loss_is_error = False
-        self._fall_back_to_tnl(
-            f"主催リストを {int(config.HOST_LIST_LOSS_GRACE_SEC)} 秒読めません: {error}")
-
-    def _host_loss_cleared(self):
-        """主催リストが読めた（同じ中身・読み直した）。猶予を戻す。失敗から戻ったときは debug.log に 1 行"""
-        since = getattr(self, "_host_loss_since", None)
-        if since is not None and getattr(self, "_host_loss_is_error", False):
-            DebugLog.write(f"[主催リスト] 読み込みが戻りました（{time.monotonic() - since:.0f} 秒）")
-        self._host_loss_since = None
-        self._host_loss_is_error = False
-
-    def _refresh_host_source(self):
-        """続行リストの供給元を状況から決める。
-
-        ToN ListTool が動いていて参加者がいれば主催リスト、それ以外は .tnl。
-        ツールを閉じても保存ファイルはディスクに残るので、鮮度は
-        mtime ではなくプロセスの生死で見る（古いファイルを掴まないため）。
-
-        ToN ListTool 2.13 以降の host_state.sqlite3 だけを読む。無ければ
-        取れないものとして扱う（猶予のあと .tnl へ）。古い host_save.json.gz へは
-        切り替えない——ディスクに何日も前のものが残っていることがあり、
-        SQLite が一瞬無いだけで古い参加者と古い続行リストで判定してしまう。
-        """
-        self._apply_host_source(self._read_host_source())
-
-    def _read_host_source(self) -> tuple:
-        """主催リストの元を読む。プロセスとファイルだけを見て、画面と状態には触らない
-        （裏のスレッドで呼んでよい）。戻り値は (種類, 中身):
-        ("lost", 理由) / ("same", None) / ("error", 文言) / ("loaded", (keep_on, meta, wishes, stamp))
-        """
-        if not self._process_cache.watch(config.TON_LISTTOOL_PROCESS):
-            return "lost", "ToN ListTool が起動していません"
-
-        user_save = _first_existing(config.USER_SAVE_PATH, config.USER_SAVE_LEGACY_PATH)
-        local = config.HOST_LOCAL_STATE_PATH
-        # ToN ListTool 2.21.3 以降は host_local_state.bin（あればこちらを優先。sqlite の wishes は空になる）
-        is_local = os.path.exists(local)
-        if is_local:
-            path, load, name = local, MatchTNL.load_host_local_state, os.path.basename(local)
-        else:
-            path = _first_existing(config.HOST_STATE_PATH, config.HOST_STATE_LEGACY_PATH)
-            load = MatchTNL.load_host_state
-            name = os.path.basename(path)
-        if not os.path.exists(path):
-            return "lost", f"{name} がありません"
-        try:
-            stat = os.stat(path)
-        except OSError as e:
-            return "lost", f"{name} が読めません: {e}"
-
-        # 自分のリストだけ更新されたときも読み直す。SQLite は本体を触らずに
-        # -wal だけ伸びることがあるので、そちらも見る
-        # user_save.json は (mtime, size) が前回と同じなら開かない。開くのは周期あたり最多1回で、
-        # 読んだバイト列は load にも渡す（2回開かない: GU）
-        self._user_save_cache = _read_user_save(user_save, self._user_save_cache)
-        _, user_save_digest, user_save_raw = self._user_save_cache
-        stamp = (stat.st_mtime, stat.st_size,   # 同じ秒内の書き換えを取りこぼさない
-                 user_save_digest,
-                 None if is_local else _file_stamp(path + "-wal"))      # 新形式に WAL は無い
-        if stamp == self._host_save_stamp and SharedState.get_list_source() == "host":
-            return "same", None
-        # 同じ中身で失敗したものは、中身が変わるまで解析し直さない（別の PC・別のユーザーから持ってきた
-        # フォルダで、3 秒ごとに DPAPI を叩き続けない）
-        failed = getattr(self, "_host_local_fail_stamp", None)
-        if is_local and failed is not None and failed[0] == stamp:
-            return "error", failed[1]
-
-        try:
-            keep_on, meta, wishes = load(path, user_save, user_save_raw=user_save_raw)
-        except Exception as e:
-            if is_local:
-                self._host_local_fail_stamp = (stamp, str(e))
-            DebugLog.exception("mainGUI._read_host_source")
-            # 別プロセスが書いている最中を掴みうる。ここで tnl へ倒すと3秒ごとに
-            # 往復しかねないので、前の値を保持して次のtickで再試行する
-            return "error", str(e)
-
-        self._host_local_fail_stamp = None
-        if not meta["listed"]:
-            # 参加者にも待機にも続行リストを持つ人がいない＝周回そのものが無い。
-            # 「参加者0人」だけでは切り替えない——ToN ListTool は複窓だと全員を
-            # 待機へ移すことがあり、それでも希望は待機に残っている
-            return "lost", "続行リストを持つ人がいません（参加者・待機とも）"
-        return "loaded", (keep_on, meta, wishes, stamp)
-
-    def _apply_host_source(self, result: tuple):
-        """_read_host_source() の結果を当てる（Tk のスレッドで）"""
-        kind, value = result
-        if kind == "lost":
-            self._host_list_lost(value)
-            return
-        if kind == "same":
-            self._host_loss_cleared()           # 取れている
-            return
-        if kind == "error":
-            self._host_read_failed(value)
-            return
-        keep_on, meta, wishes, stamp = value
-        self._host_loss_cleared()
-        self._host_save_stamp = stamp
-        switched = SharedState.get_list_source() != "host"
-        SharedState.set_list_source("host")
-        changed = keep_on != self.keepOn_set
-        self._apply_keep_on(keep_on)
-        self._apply_host_wishes(wishes, meta.get("participant_names", ()), meta.get("host_self"))
-        self._apply_host_tabs(meta.get("tabs_data") or {})
-        if switched:
-            self._log(f"[続行リスト] 主催リストへ切替（参加者{meta['participants']}人）")
-        if changed or switched:
-            total = sum(len(v) for v in self.keepOn_set.values())
-            mine = "(+自分)" if meta.get("host_self") else ""
-            msg = (f"[主催リスト] 参加者{meta['participants']}人{mine} / "
-                   f"{len(self.keepOn_set)}ラウンド / {total}件 続行対象")
-            self.lbl_tnl.config(text=msg, foreground=config.GUI_GRN)
-            self._log(msg)
 
     STALE_KEY_LABELS = {"emergency_stop_key": ("停止", "v_emergency_key"),
                         "start_key": ("マクロ開始", "v_start_key"),
@@ -4530,7 +4216,6 @@ class App(tk.Tk):
             cfg.voice_item_lost    = self.v_voice_item_lost.get().strip()
             cfg.voice_intermission = self.v_voice_intermission.get().strip()
             cfg.voice_foxy          = self.v_voice_foxy.get().strip()
-            cfg.voice_list_lost     = self.v_voice_list_lost.get().strip()
             cfg.voice_murder        = self.v_voice_murder.get().strip()
             cfg.voice_sabotage      = self.v_voice_sabotage.get().strip()
             cfg.voice_cracked       = self.v_voice_cracked.get().strip()
@@ -5002,8 +4687,8 @@ class App(tk.Tk):
 
     @TaskStats.tk_timed
     def _poll_tool_buttons(self):
-        """TOOL_LAUNCH_POLL_SEC ごと。プロセスの一覧は裏のスレッドで、主催リストの元の見張りと共有の
-        取りまとめから取り（ツールの数だけ・見張りの数だけ取らない。PROCESS_LIST_MIN_SEC 以内なら前回の一覧。
+        """TOOL_LAUNCH_POLL_SEC ごと。プロセスの一覧は裏のスレッドで、プロセスの一覧の取りまとめ
+        （_process_cache）から取り（ツールの数だけ取らない。PROCESS_LIST_MIN_SEC 以内なら前回の一覧。
         ボタンの「起動中」は最大でその秒数遅れる）、ボタンは Tk のスレッドで合わせる"""
         rows = [(row, row.v_path.get().strip()) for row in list(self.tool_rows)]
 

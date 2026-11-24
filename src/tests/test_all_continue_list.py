@@ -13,8 +13,6 @@ class _Case(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         self.addCleanup(SharedState.continue_round_reset)
-        SharedState.set_list_source("host")               # 続行リストは渡したもの（test_round_decisions と同じ）
-        self.addCleanup(SharedState.set_list_source, None)
         p = patch.object(ConnectDB, "register_round")
         p.start()
         self.addCleanup(p.stop)
