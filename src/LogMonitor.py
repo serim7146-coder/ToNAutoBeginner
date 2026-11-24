@@ -62,6 +62,13 @@ ACCESS_NOTICES = {
     AccessCheck.NO_UID: "ログインの行が見つからないため、この窓は操作しません",
 }
 
+# ほかの人がいる（いるか分からない）インスタンスで自動自爆が動くときの警告（画面のログ・ポップアップ・debug.log で同じ文。
+# 画面のログは _log が頭に「[窓N] 」を付ける）
+OTHERS_WARNING = ("⚠ ほかの人がいます。自動自爆は、このツールの続行リストと続行表だけで判定します"
+                  "（ほかの人の続行希望は見ません）")
+OTHERS_UNKNOWN_WARNING = ("⚠ ほかの人がいるか分かりません。自動自爆は、このツールの続行リストと続行表だけで判定します"
+                          "（ほかの人の続行希望は見ません）")
+
 
 # ═══════════════════════════════════════════════
 #  ログ監視ワーカー
@@ -75,12 +82,22 @@ class LogMonitor:
                  on_list_changed=None,
                  on_held_item_changed=None,
                  window_alive=None,
-                 on_instance_type=None):
+                 on_instance_type=None,
+                 on_others_warning=None,
+                 own_player_names=None):
         self.cfg = cfg
         # 続行リスト一式。全窓で共有する1つを持つ（mainGUI が中の dict を差し替える）。
         # 渡されなければ、keepOn_set からこの窓だけのものを作る（監視だけで使うとき・テスト）
         self.lists = lists if lists is not None else MatchTNL.SharedLists(
             keepOn_set if keepOn_set is not None else {})
+        # ほかの人がいるインスタンスの警告をGUIへ伝える（窓ごとのスレッドから呼ぶ。引数は窓の番号と文。
+        # GUI 側が画面のスレッドへ渡してポップアップにする）。渡さなければログだけ
+        self._on_others_warning = on_others_warning
+        # このツールが見ている全窓のアカウントの表示名を返す関数（引数なし。mainGUI が渡す）。
+        # 同じインスタンスにいる自分の別の窓のアカウントは、警告の「ほかの人」に数えない。None なら数える
+        self._own_player_names = own_player_names
+        # 警告の印を「見る→立てる」の 1 回にする鍵（_on_killers が別のスレッドから呼ばれても二重に出さない）
+        self._others_warning_lock = threading.Lock()
         self.logger = logger
         self.window_idx = window_idx
         # インスタンスが変わってラウンド指定を解除したことをGUIへ伝える。
@@ -1679,8 +1696,49 @@ class LogMonitor:
         name = self.st.local_player_name
         return {name: self.keepOn_set} if name else {}
 
+    def _others_for_warning(self) -> set:
+        """警告の「ほかの人」（usr_ID）。_other_players() から、このツールが見ている自分の別の窓のアカウントを除く。
+        除くのは表示名を読めている人だけ（名前が分からない人は「ほかの人」のまま）"""
+        others = self._other_players()
+        if not others or self._own_player_names is None:
+            return others
+        try:
+            mine = [name for name in self._own_player_names() if name]
+        except Exception:
+            DebugLog.exception("LogMonitor._others_for_warning")
+            return others
+        if not mine:
+            return others
+        names = self.st.player_names
+        return {uid for uid in others
+                if not any(self._same_player_name(names.get(uid, ""), name) for name in mine)}
+
+    def _others_warning_text(self) -> str:
+        """警告を出す状態なら文、出さないなら空文字"""
+        st = self.st
+        if not self.cfg.do_skip or self._window_gone or not st.in_ton_world:
+            return ""
+        if st.instance_type not in (*config.JUDGE_LIKE_INSTANCES, *GroupRound.GROUP_INSTANCES):
+            return ""
+        if not st.players_known:
+            return OTHERS_UNKNOWN_WARNING
+        return OTHERS_WARNING if self._others_for_warning() else ""
+
     def _check_others_warning(self):
-        """ほかの人がいるインスタンスの警告（②で入れる。①では何もしない）"""
+        """ほかの人がいる（いるか分からない）判定するインスタンスで、自動自爆 ON なら、そのインスタンスで 1 回だけ警告する。
+        止めない。0.3 秒ごとの見回りと、_on_killers の判定の前から呼ぶ"""
+        st = self.st
+        with self._others_warning_lock:
+            key = (st.instance_seq, st.instance_id)
+            if st.others_warned_key == key:
+                return
+            text = self._others_warning_text()
+            if not text:
+                return
+            st.others_warned_key = key
+        self._log(text)
+        if self._on_others_warning is not None:
+            self._on_others_warning(self.window_idx, text)
 
     def _self_inserts_table_disabled(self) -> bool:
         """この窓の続行無効のプリセットに Self Inserts (Bloodthirsty) があるか（あれば必ず続行をやめ、普通のリストの判定にする）。

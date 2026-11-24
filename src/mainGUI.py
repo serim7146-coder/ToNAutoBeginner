@@ -1043,6 +1043,53 @@ def _on_user_left_down(event=None):
     ItemUse.on_click(WindowOperator.foreground_hwnd(), ItemUse.SOURCE_HAND)
 
 
+# ほかの人がいるインスタンスの警告のポップアップを作れなかったとき（前面を切り替える操作の途中）のやり直しの間隔
+OTHERS_RETRY_MS = 200
+
+
+class OthersWarningWindow(tk.Toplevel):
+    """ほかの人がいる（いるか分からない）インスタンスの警告の一覧。窓ごとの警告を 1 つにまとめる。
+
+    非モーダル（grab・wait_window・transient を使わない）。最前面にしない・前に出さない（Begin やアイテム取得で
+    前面を切り替える操作の途中に、この窓が前面を取らないため）。閉じたら、次の警告で App が作り直す"""
+
+    MAX_LINES = 50
+    TITLE = "ほかの人がいるインスタンス"
+    NOTE = ("次の窓のインスタンスに、ほかの人がいます（または、いるか分かりません）。"
+            "自動自爆は、このツールの続行リストと続行表だけで判定します。")
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title(self.TITLE)
+        self.configure(bg=config.GUI_BG)
+        self._lines: list[str] = []
+        body = ttk.Frame(self, padding=10)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=self.NOTE, wraplength=560, justify="left").pack(anchor="w")
+        self.text = tk.Text(body, width=72, height=8, bg="#181825", fg=config.GUI_FG,
+                            font=(UIFont.UI, 9), wrap="word", state="disabled")
+        self.text.pack(fill="both", expand=True, pady=(6, 6))
+        ttk.Button(body, text="閉じる", command=self.destroy).pack(anchor="e")
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        try:
+            # 本体の窓の左上から +40,+40。本体が画面の外にあるときは Tk の既定に任せる
+            x, y = parent.winfo_rootx() + 40, parent.winfo_rooty() + 40
+            if 0 <= x < self.winfo_screenwidth() - 200 and 0 <= y < self.winfo_screenheight() - 200:
+                self.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+        _remember_own_window(self)
+
+    def add_lines(self, lines):
+        """行を下へ足す（前には出さない）。MAX_LINES を超えたら古い行から消す"""
+        self._lines = (self._lines + list(lines))[-self.MAX_LINES:]
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", "\n".join(self._lines))
+        self.text.see("end")
+        self.text.config(state="disabled")
+
+
 class LogOverlay(tk.Toplevel):
     """半透明の最前面ログオーバーレイウィンドウ"""
     MAX_LINES = config.GUI_OVERLAY_LOG_MAX_LINES
@@ -4232,6 +4279,8 @@ class App(tk.Tk):
                 on_instance_type=self._set_tab_instance_type,
                 on_list_changed=self._on_own_list_changed,
                 on_held_item_changed=self._on_held_item_changed,
+                on_others_warning=self._on_others_warning,
+                own_player_names=self._own_player_names,
                 window_alive=lambda h=cfg.hwnd: WindowOperator.window_exists(h))
             self.monitors.append(mon)
             mon.start()
@@ -4296,6 +4345,55 @@ class App(tk.Tk):
         ContinueTable.set_current(store)
         ContinueTable.save(store)
         self._refresh_continue_choices()
+
+    def _on_others_warning(self, window_idx: int, text: str):
+        """窓の LogMonitor がほかの人の警告を出した（窓ごとのスレッドから呼ばれる）: 画面のスレッドへ渡す"""
+        self._after_from_worker(self._show_others_warning, window_idx, text)
+
+    def _own_player_names(self) -> list:
+        """このツールが見ている全窓のアカウントの表示名（空は除く）。窓ごとのスレッドから呼ばれる（読むだけ）"""
+        return [name for name in (m.st.local_player_name for m in list(self.monitors)) if name]
+
+    def _show_others_warning(self, window_idx: int, text: str):
+        """画面のスレッドで: ポップアップが開いていればそこへ行を足す。閉じていれば作る"""
+        line = f"[{datetime.now().strftime('%H:%M:%S')}] [窓{window_idx}] {text}"
+        try:
+            window = self._others_window
+            if window is not None and window.winfo_exists():
+                window.add_lines([line])
+                return
+        except tk.TclError:
+            pass
+        self._others_pending.append(line)
+        self._flush_others_warnings()
+
+    def _retry_others_warnings(self):
+        self._others_retry_queued = False
+        self._flush_others_warnings()
+
+    def _flush_others_warnings(self):
+        """画面のスレッドで: たまった警告の行をポップアップに入れる。作る瞬間だけ、前面を切り替える操作の鍵を
+        待たずに取る（取れなければ OTHERS_RETRY_MS 後にやり直す。予約は 1 つだけ）"""
+        if not self._others_pending:
+            return
+        if not SharedState._GLOBAL_ACTION_LOCK.acquire(blocking=False):
+            if not self._others_retry_queued:
+                self._others_retry_queued = True
+                try:
+                    self.after(OTHERS_RETRY_MS, self._retry_others_warnings)
+                except tk.TclError:
+                    self._others_retry_queued = False
+            return
+        try:
+            window = self._others_window
+            if window is None or not window.winfo_exists():
+                window = self._others_window = OthersWarningWindow(self)
+            lines, self._others_pending = self._others_pending, []
+            window.add_lines(lines)
+        except tk.TclError:
+            pass            # ツールを閉じる途中・ポップアップが閉じた直後
+        finally:
+            SharedState._GLOBAL_ACTION_LOCK.release()
 
     def _on_held_item_changed(self):
         """窓の LogMonitor で持っているアイテム・インスタンスの種類が変わった（窓ごとのスレッドから呼ばれる）: 画面のスレッドへ渡す"""

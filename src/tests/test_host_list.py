@@ -363,9 +363,53 @@ class TestHostListNeedsOthers(unittest.TestCase):
         return [c.kwargs["target"].__func__.__name__
                 for c in mock_thread.call_args_list if "target" in c.kwargs]
 
+    def _warned(self, monitor):
+        return any("ほかの人がいます" in m for m in monitor.logs)
+
     def _line(self, monitor, body):
         with patch.object(LogMonitor.threading, "Thread"):
             monitor._process(self.PREFIX + body)
+
+    # ── 依頼者の表（止めずに判定する。ほかの人がいれば警告する）──────────────
+    def test_solo_with_the_tnl_decides(self):
+        monitor = self._monitor()
+
+        started = self._killers(monitor)
+
+        self.assertFalse(self._warned(monitor), monitor.logs)
+        self.assertIn("do_skip", started)
+
+    def test_others_with_skip_on_decides_and_warns(self):
+        monitor = self._monitor(others={"usr_f00d"})
+
+        started = self._killers(monitor)
+
+        self.assertTrue(self._warned(monitor), monitor.logs)
+        self.assertIn("do_skip", started)
+
+    def test_others_with_skip_off_does_not_warn(self):
+        monitor = self._monitor(others={"usr_f00d"}, do_skip=False,
+                                keep_on={"Bloodbath/ブラッドバス": {1}})
+
+        self._killers(monitor, [1])
+
+        self.assertFalse(self._warned(monitor), monitor.logs)
+        self.assertTrue(monitor.st.is_continue_round, "tnl で判定している")
+
+    def test_it_applies_to_group_windows_the_same_way(self):
+        for itype in (config.INSTANCE_HOSHIIMO, config.INSTANCE_YAKIIMO):
+            solo = self._monitor(instance_type=itype)
+            crowd = self._monitor(instance_type=itype, others={"usr_f00d"})
+
+            self.assertFalse(bool(solo._others_warning_text()), itype)
+            self.assertTrue(bool(crowd._others_warning_text()), itype)
+
+    def test_a_public_window_never_warns(self):
+        """public は判定そのものをしない。警告しても意味が無い"""
+        monitor = self._monitor(instance_type=config.INSTANCE_PUBLIC,
+                                others={"usr_a", "usr_b"})
+
+        self.assertEqual(monitor._others_warning_text(), "")
 
     # ── 人数の数え方 ─────────────────────────
     def test_i_am_not_one_of_the_others(self):
@@ -403,10 +447,11 @@ class TestHostListNeedsOthers(unittest.TestCase):
                         "入室の瞬間から見ているので信用してよい")
 
     def test_an_unknown_count_means_others_are_present(self):
-        """復元できないときは安全側"""
+        """復元できないときは「いる」扱い（警告の文は「いるか分かりません」）"""
         monitor = self._monitor(known=False)
 
         self.assertTrue(monitor._others_present())
+        self.assertIn("分かりません", monitor._others_warning_text())
 
     def test_a_fresh_window_starts_unknown(self):
         self.assertFalse(WindowState().players_known)
@@ -419,6 +464,24 @@ class TestHostListNeedsOthers(unittest.TestCase):
 
         self.assertEqual(monitor.st.local_user_id, "usr_0e01408a-ac26")
 
+    # ── 周期チェックと一致していること ──────────────
+    def test_the_periodic_check_and_the_judgement_warn_in_the_same_cases(self):
+        cases = [
+            dict(),                                         # ソロ
+            dict(others={"usr_f00d"}),                     # 他の人・自爆ON
+            dict(others={"usr_f00d"}, do_skip=False),      # 他の人・自爆OFF
+            dict(known=False),                               # 不明
+            dict(instance_type=config.INSTANCE_PUBLIC, others={"usr_a"}),
+        ]
+        for case in cases:
+            polled = self._monitor(**case)
+            decided = self._monitor(**case)
+
+            polled._check_others_warning()
+            self._killers(decided)
+
+            self.assertEqual(self._warned(polled) or any("分かりません" in m for m in polled.logs),
+                             self._warned(decided) or any("分かりません" in m for m in decided.logs), case)
 
 
 class TestPlayersRestoredOnStart(unittest.TestCase):

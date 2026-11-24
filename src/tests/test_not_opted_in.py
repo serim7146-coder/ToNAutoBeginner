@@ -116,6 +116,7 @@ class _Case(unittest.TestCase):
         monitor.st.round_seq = 3
         monitor.st.item_id = 0
         monitor.st.held_item_id = 0
+        monitor.st.players_known = True         # ソロの窓（ほかの人の警告は出さない）
         return monitor
 
     @staticmethod

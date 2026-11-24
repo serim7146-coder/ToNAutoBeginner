@@ -369,7 +369,7 @@ class TestTheGuiUsesTheSharedCache(unittest.TestCase):
     def test_one_list_for_the_buttons(self):
         """3 秒ごとのボタンの見張りを 10 分（200 回）回しても、一覧は 60 回以内（10 秒に 1 回）"""
         cache, world, clock = _cache(_World({LIST_TOOL: {10}, "savemanager.exe": {20}}))
-        app = types.SimpleNamespace(_process_cache=cache, tool_rows=[self._row(r"D:	ools\ToN_ListTool.exe")])
+        app = types.SimpleNamespace(_process_cache=cache, tool_rows=[self._row(r"D:\tools\ToN_ListTool.exe")])
         for _ in range(200):
             self._poll_buttons(app)
             clock.now += 3.0
