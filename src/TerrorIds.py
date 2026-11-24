@@ -9,7 +9,7 @@ ToN ListTool の番号（Alternate は＋134・Unbound は＋200 …）から切
     4000〜    固定の表           Variant・Moon・Special・Glorbo など。足すときは後ろへ（一度決めた番号は動かさない）
 
 ログの番号を独自の番号に直すのは入口の 1 か所（LogMonitor._own_killer_ids → from_log）だけで、その先は
-すべて独自の番号。ToN ListTool の番号を使うのは .tnl・.tnnl・主催リストとのやり取り（list_from_listtool・
+すべて独自の番号。ToN ListTool の番号を使うのは .tnl・.tnnl とのやり取り（list_from_listtool・
 list_to_listtool）だけ、前の版の番号（legacy）は移行（continue_list.json・continue_table.json・rounds.sqlite・
 DB の無印 ToNRounds）にだけ使う。
 
@@ -238,7 +238,7 @@ _reported_lock = threading.Lock()
 
 
 def _report_once(kind_key: str, number, message: str):
-    """同じ番号は debug.log に 1 回だけ書く（主催リストは数秒ごとに読むので、毎回書かない）"""
+    """同じ番号は debug.log に 1 回だけ書く（読み込みのたびに書かない）"""
     with _reported_lock:
         if (kind_key, number) in _reported:
             return
@@ -272,7 +272,7 @@ def from_log(log_ids, round_type: str, state_round_type: str = "") -> list:
     return log_ids
 
 
-# ── 出入り口: ToN ListTool の番号（.tnl・.tnnl・主催リスト）────────
+# ── 出入り口: ToN ListTool の番号（.tnl・.tnnl）────────
 def _is_eight_pages_key(key) -> bool:
     return key == EIGHT_PAGES_KEY
 
@@ -291,7 +291,7 @@ def _lookup(lt, key: str) -> tuple:
 
 def from_listtool(lt, key: str, source: str = "") -> int | None:
     """ListTool の番号 → 独自の番号。8 Pages のキーは 8 Pages の索引だけを引く（8 Pages に出ない番号は黙って None）。
-    表に無い番号は None（番号ごとに 1 回だけ debug.log。主催リストは数秒ごとに読むため）"""
+    表に無い番号は None（番号ごとに 1 回だけ debug.log）"""
     own, state = _lookup(lt, key)
     if state == "unknown":
         _report_once("listtool", lt, f"{source or 'ListTool'} の番号 {lt} が表にないので無視します")
@@ -308,7 +308,7 @@ def list_from_listtool(data, source: str = "", strict: bool = False, once: bool 
     """{キー: ListTool の番号の集合} → {キー: frozenset(独自の番号)}。空になったキーは持たない。
 
     8 Pages のキーで 8 Pages に出ない番号（ListTool の枠にだけある 116 個）は無視し、件数を debug.log に 1 行
-    （読み込みごと。once なら同じ件数の行は 1 回だけ＝主催リストのように数秒ごとに読むとき）。表に無い番号は番号ごとに
+    （読み込みごと。once なら同じ件数の行は 1 回だけ）。表に無い番号は番号ごとに
     1 回だけ debug.log（strict なら ValueError。テストが使う）"""
     result: dict = {}
     not_appearing = 0

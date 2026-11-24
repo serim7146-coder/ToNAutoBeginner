@@ -97,7 +97,6 @@ class TestSelfInsertsBloodthirstyWiring(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -105,7 +104,6 @@ class TestSelfInsertsBloodthirstyWiring(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, instance_type=config.INSTANCE_PRIVATE, skip_rounds=(),
                  bloodthirsty=True):
@@ -536,7 +534,6 @@ class TestReplacementWait(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self.sent = self._stats.start()
 
@@ -545,7 +542,6 @@ class TestReplacementWait(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source(None)
 
     def _monitor(self, round_type, keep_on=None, *, skip_rounds=(),
                  instance_type=config.INSTANCE_PRIVATE):
@@ -803,8 +799,6 @@ class TestReplacementStatisticsWait(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.continue_round_reset)
         stats = patch.object(ConnectDB, "register_round")
@@ -1045,7 +1039,6 @@ class TestSelfInsertsBloodthirstyWait(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
@@ -1053,7 +1046,6 @@ class TestSelfInsertsBloodthirstyWait(unittest.TestCase):
         self._stats.stop()
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
-        SharedState.set_list_source(None)
 
     def _monitor(self, instance_type=config.INSTANCE_PRIVATE, skip_rounds=(),
                  keep_on=None, terror_ids=(config.SELF_INSERTS_ID,)):
@@ -1244,8 +1236,6 @@ class TestGlorboContinue(unittest.TestCase):
     GLORBO_LINE = "2026.09.27 21:05:11 Debug      -  the real g has appeared"
 
     def setUp(self):
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.continue_round_reset)
         self._start(patch.object(ConnectDB, "register_round"))
@@ -1596,8 +1586,6 @@ class TestGlorboDetect(unittest.TestCase):
     PUNISHED_KEY = "Punished/パニッシュ"
 
     def setUp(self):
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_hands_free, False)
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()

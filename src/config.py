@@ -41,37 +41,15 @@ REPORT_TIMEOUT_SEC = 30
 # 統計画面 v1 の手元の保存（RoundStore。DB から取った分と自分が送った分）
 ROUND_STORE_PATH = SETTINGS_PATH.parent / "rounds.sqlite"
 
-# ── ToN ListTool の主催リスト追従 ──
-# ToN ListTool が %APPDATA% に書いている統合リストを読んで続行判定に使う。
-# 参加者の続行希望が変わると数秒で追従する。
-# ToN ListTool 2.13 以降の保存先（SQLite）。これだけを読む。
-# 2.13 より前の host_save.json.gz には対応しない——ディスクに古いものが残って
-# いることがあり、SQLite が一瞬無いだけで何日も前のリストで判定してしまうため
-_LISTTOOL_DIR = os.path.join(os.environ.get("APPDATA", ""), "ToN ListTool")
-# ToN ListTool 2.17 以降は state\・lists\ の下（2026-10-21 の更新で移った）。前の直下は残っていれば読む（GF）
-HOST_STATE_PATH = os.path.join(_LISTTOOL_DIR, "state", "host_state.sqlite3")
-HOST_STATE_LEGACY_PATH = os.path.join(_LISTTOOL_DIR, "host_state.sqlite3")
-# ToN ListTool 2.21.3 以降は、人ごとの続行リストがここに移った（sqlite の wishes は空になる）
-HOST_LOCAL_STATE_PATH = os.path.join(_LISTTOOL_DIR, "state", "host_local_state.bin")
-HOST_LOCAL_STATE_MAGIC = b"LTHS"
-# 主催者自身の続行リスト。host_save の participants には入らないため別に読む
-USER_SAVE_PATH = os.path.join(_LISTTOOL_DIR, "lists", "user_save.json")
-USER_SAVE_LEGACY_PATH = os.path.join(_LISTTOOL_DIR, "user_save.json")
-HOST_SAVE_POLL_SEC = 3.0
-# 外部ツール起動ボタンの「起動中」表示を見直す間隔。
-# 続行リストの供給元判定とは別のループで回す（片方の失敗を巻き込まないため）
+# 外部ツール起動ボタンの「起動中」表示を見直す間隔
 TOOL_LAUNCH_POLL_SEC = 3.0
 # プロセスの一覧（ToolHelp のスナップショット）を取り直す最短の間隔（FO）。この PC（479 プロセス）で 1 回 11ms の CPU。
-# 3 秒ごとの 2 つの見張り（上の 2 つ）が別々に取ると 10 分で 391 回・約 10 秒（1 窓の CPU の 3〜5 割）になっていた。
-# 10 秒に 1 回なら 10 分で 60 回に収まる。主催リストの元（ToN ListTool）は一覧から PID を覚えて生死だけを 3 秒ごとに見るので
-# 落ちた検知は今までどおり 3 秒。遅れるのは「起動した」の検知（ボタンの「起動中」・ListTool が後から立ち上がったとき）だけで、
+# 3 秒ごとに取ると 10 分で 391 回・約 10 秒（1 窓の CPU の 3〜5 割）になっていた。
+# 10 秒に 1 回なら 10 分で 60 回に収まる。遅れるのは外部ツールのボタンの「起動した」の検知だけで、
 # この秒数を超える最初の確認で気づく（確認が 3 秒ごとなので 12 秒おき）
 PROCESS_LIST_MIN_SEC = 10.0
 # 外部ツールのパスは手打ちもできるので、1文字ごとに書かずまとめて保存する
 SETTINGS_SAVE_DEBOUNCE_MS = 500
-# ToN ListTool のプロセス名。動いていなければ host_save は古いものとして捨てる
-# （ツールを閉じてもファイルはディスクに残るため）
-TON_LISTTOOL_PROCESS = "ton_listtool.exe"
 
 # 既定値。GUIで変更でき、settings.json に保存される。
 # 実行時にここを書き換えないこと（プロセス全体に効いてしまう）
@@ -568,9 +546,6 @@ BEGIN_SEARCH_BLOCKED_BACK_SEC = 0.3
 # 3〜4秒」としていたのは誤りで、フォールバックが毎ラウンド起きていた時期のログを測り、
 # その遅れを Verified の遅れと読んでいた
 BEGIN_RETRY_WAIT_SEC  = 5.0
-# 主催リストが取れない状態がこれだけ続いたら tnl へ切り替える。プロセスの
-# 見え方・host_save の差し替え・参加者の入れ替えは一瞬だけ起きうる
-HOST_LIST_LOSS_GRACE_SEC = 10.0
 
 # ── 3クラ続行設定 ──────────────────────────────
 DTM_ID   = ReadJson.terror_id("Don't Touch Me", TERRORS)
@@ -914,8 +889,6 @@ DEFAULT_WINDOW_VOLUME_OTHER     = 0
 
 # ── 音声アナウンスファイルパス ──
 VOICE_CONTINUE     = str(resource_path("assets/voice/Continue.mp3"))
-# 主催リストが取れなくなったときのアナウンス。欄を空にすれば鳴らない
-VOICE_LIST_LOST    = str(resource_path("assets/voice/StopAutoSuicide.mp3"))
 VOICE_FOG          = str(resource_path("assets/voice/Fog.mp3"))
 VOICE_ITEM_LOST    = str(resource_path("assets/voice/ItemLost.mp3"))
 VOICE_INTERMISSION = str(resource_path("assets/voice/intermission.mp3"))

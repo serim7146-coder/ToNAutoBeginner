@@ -176,11 +176,14 @@ class TestJudging(_AchCase):
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.SKIP)
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.decide(config.INSTANCE_PRIVATE, **args))
 
-    def test_the_host_list_is_required_before_skipping_with_others_present(self):
+    def test_others_are_warned_in_the_same_windows_as_before(self):
+        """ほかの人がいる警告は、判定する窓（private・実績・干し芋・焼き芋）だけ。その他のグループは出さない"""
         for itype in (config.INSTANCE_PRIVATE, ACH, config.INSTANCE_OTHER_GROUP):
             monitor = self._ach({}, itype=itype)
-            monitor._others_present = lambda: True
-            self.assertEqual(monitor._needs_host_list(), itype != config.INSTANCE_OTHER_GROUP, itype)
+            monitor.st.players = {"usr_me", "usr_other"}
+            monitor.st.local_user_id = "usr_me"
+            monitor.st.players_known = True
+            self.assertEqual(bool(monitor._others_warning_text()), itype != config.INSTANCE_OTHER_GROUP, itype)
 
     def test_hands_free_is_not_effective(self):
         SharedState.set_hands_free(True)

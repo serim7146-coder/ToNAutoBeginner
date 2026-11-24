@@ -324,7 +324,6 @@ class _Rounds(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         SharedState.set_phone_notify(True)
         SharedState.set_phone_topic(TOPIC)
         self.sent, self.logs = [], []
@@ -336,7 +335,6 @@ class _Rounds(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.set_phone_notify, False)
         self.addCleanup(SharedState.set_phone_topic, "")

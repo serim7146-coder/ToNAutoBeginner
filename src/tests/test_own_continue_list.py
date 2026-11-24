@@ -320,8 +320,6 @@ LIVED = "Lived in round."
 class TestLogMonitorRemoval(unittest.TestCase):
     def setUp(self):
         _reset_list(self)
-        SharedState.set_list_source(None)
-        self.addCleanup(SharedState.set_list_source, None)
         self.table_before = ContinueTable.current()
         self.changed = []
 
@@ -384,52 +382,6 @@ class TestLogMonitorRemoval(unittest.TestCase):
         self.assertEqual(_sets(ContinueList.current()), {CLASSIC: {8}})
         self.assertEqual(self._lines(monitor), [])
         self.assertEqual(self.changed, [])
-
-    def test_while_the_host_list_is_used_the_own_list_is_edited_too(self):
-        """主催リストを使っている間も、ツールの中の続行リストからは外す（ログも GUI への通知も同じ）"""
-        ContinueList.set_current({CLASSIC: frozenset({7, 8}), FOG: frozenset({7})})
-        SharedState.set_list_source("host")
-        monitor = self._monitor()
-        monitor._process(LIVED)
-        self.assertEqual(_sets(ContinueList.current()), {CLASSIC: {8}, FOG: {7}})
-        self.assertEqual(self._lines(monitor),
-                         [f"[続行リスト] 生存したので外しました: {LogMonitor.format_terror_ids([7])} / Classic"])
-        self.assertEqual(self.changed, [1])
-
-    def test_a_moon_round_removes_from_the_special_moon_key_while_the_host_list_is_used(self):
-        ContinueList.set_current({SPECIAL: frozenset({MOON_A, MOON_B}), CLASSIC: frozenset({MOON_A})})
-        SharedState.set_list_source("host")
-        monitor = self._monitor(MOON_ROUNDS[0], (flow_id(196),))
-        monitor._process(LIVED)
-        self.assertEqual(_sets(ContinueList.current()), {SPECIAL: {MOON_B}, CLASSIC: {MOON_A}})
-        self.assertEqual((len(self._lines(monitor)), self.changed), (1, [1]))
-
-    def test_group_instances_edit_the_own_list_while_the_host_list_is_used(self):
-        """干し芋・焼き芋でも、主催リストを使っている間、ツールの中の続行リストからは外す"""
-        SharedState.set_list_source("host")
-        for itype in (config.INSTANCE_HOSHIIMO, config.INSTANCE_YAKIIMO):
-            ContinueList.set_current({CLASSIC: frozenset({7, 8})})
-            self.changed.clear()
-            monitor = self._monitor(itype=itype)
-            monitor._process(LIVED)
-            self.assertEqual(_sets(ContinueList.current()), {CLASSIC: {8}}, itype)
-            self.assertEqual(len(self._lines(monitor)), 1, itype)
-            self.assertEqual(self.changed, [1], itype)
-
-    def test_unknown_terrors_do_not_edit_the_own_list_while_the_host_list_is_used(self):
-        ContinueList.set_current({FOG: frozenset({7})})
-        SharedState.set_list_source("host")
-        monitor = self._monitor("Fog", ())
-        monitor._process(LIVED)
-        self.assertEqual(_sets(ContinueList.current()), {FOG: {7}})
-        self.assertEqual((self._lines(monitor), self.changed), ([], []))
-
-    def test_after_going_back_to_the_own_list_it_is_edited_again(self):
-        ContinueList.set_current({CLASSIC: frozenset({7})})
-        SharedState.set_list_source("tnl")
-        monitor = self._monitor()
-        monitor._process(LIVED)
-        self.assertEqual(ContinueList.current(), {})
 
     def test_group_instances_remove_the_survived_terror_from_the_list(self):
         """干し芋・焼き芋でも、生存したら続行リストから外し、ログと GUI への通知も出す"""
@@ -706,8 +658,6 @@ class _AppCase(unittest.TestCase):
         ContinueTable.table_path().unlink(missing_ok=True)
         ContinueTable.set_current(ContinueTable.Store())
         self.addCleanup(ContinueTable.table_path().unlink, missing_ok=True)
-        SharedState.set_list_source(None)
-        self.addCleanup(SharedState.set_list_source, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
@@ -723,8 +673,7 @@ class _AppCase(unittest.TestCase):
     def _app(self, settings=None):
         if settings is not None:
             mainGUI.save_settings(settings)
-        with patch.object(mainGUI.App, "_start_host_save_polling"):
-            app = mainGUI.App()
+        app = mainGUI.App()
         self.addCleanup(app.destroy)
         app._log = self.logs.append
         return app
@@ -987,48 +936,6 @@ class TestWholeFlow(_AppCase):
         self.assertEqual(self.app.lbl_tnl.cget("text"), "1ラウンド / 1件 続行対象")
         self.assertFalse(RoundDecision.list_continues(second.keepOn_set, [7], "Classic"))
         self.assertTrue(RoundDecision.list_continues(second.keepOn_set, [3], "Classic"))
-
-    def test_while_the_host_list_is_active_the_base_list_stays_the_host_list(self):
-        SharedState.set_list_source("host")
-        self.app._apply_keep_on({CLASSIC: {99}})
-        self.app._apply_own_list()
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {99}})
-        self.app._finish_own_list_change()
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {99}})
-
-    def test_surviving_while_the_host_list_is_active_edits_and_saves_the_own_list_only(self):
-        """主催リストの間に生存: ツールの中のリストだけが減って保存され、判定に使う下のリストは主催リストのまま"""
-        SharedState.set_list_source("host")
-        self.app._apply_keep_on({CLASSIC: {99, 7}})
-        host_list = self.app.keepOn_set
-        monitor = self._monitor()
-        monitor._process(LIVED)
-        self.app.update()                                       # 画面のスレッドでの反映
-        self.assertEqual(_sets(ContinueList.current()), {CLASSIC: {3}}, "ツールの中のリストは減る")
-        self.assertEqual(_sets(ContinueList.load()[0]), {CLASSIC: {3}}, "保存した")
-        self.assertIs(self.app.keepOn_set, host_list, "判定に使う下のリストは差し替えない")
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {99, 7}})
-        self.assertTrue(RoundDecision.list_continues(monitor.keepOn_set, [7], "Classic"), "主催リストで判定する")
-        self.assertTrue(any("生存したので外しました" in m for m in monitor.logs))
-        self.app._fall_back_to_tnl("テスト")
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {3}}, "戻ると外した後のリスト")
-
-    def test_going_back_from_the_host_list_uses_the_own_list(self):
-        SharedState.set_list_source("host")
-        self.app._apply_keep_on({CLASSIC: {99}})
-        self.app._fall_back_to_tnl("テスト")
-        self.assertEqual(SharedState.get_list_source(), "tnl")
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {3, 7}})
-
-    def test_edits_made_while_the_host_list_is_active_show_after_going_back(self):
-        SharedState.set_list_source("host")
-        self.app._apply_keep_on({CLASSIC: {99}})
-        self.app._open_continue_table()
-        self.app._continue_table_window.v_which.set(LIST)
-        self.app._continue_table_window.toggle(3)               # 3 を外す
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {99}}, "主催リストのまま")
-        self.app._fall_back_to_tnl("テスト")
-        self.assertEqual(_sets(self.app.keepOn_set), {CLASSIC: {7}})
 
     def test_the_table_window_edit_reaches_every_window_at_once(self):
         monitor = self._monitor()

@@ -18,8 +18,6 @@ class _Case(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         self.addCleanup(SharedState.continue_round_reset)
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         SharedState.set_hands_free(False)
         self.addCleanup(SharedState.set_hands_free, False)
         p = patch.object(ConnectDB, "register_round")

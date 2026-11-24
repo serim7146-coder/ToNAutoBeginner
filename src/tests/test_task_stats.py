@@ -462,10 +462,9 @@ class TestSitesGoThroughTaskStats(unittest.TestCase):
     def test_the_polls_give_their_own_names(self):
         app = MagicMock()
         app.tool_rows = []
-        mainGUI.App._poll_host_save(app)
         mainGUI.App._poll_tool_buttons(app)
         self.assertEqual([c.args[1] for c in app._off_gui.call_args_list],
-                         ["mainGUI._poll_host_save", "mainGUI._poll_tool_buttons"])
+                         ["mainGUI._poll_tool_buttons"])
 
     def test_the_gui_workers(self):
         """画面から立てる裏の仕事。名前は用途"""

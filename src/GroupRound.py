@@ -128,7 +128,7 @@ def decide(
     （Twilight）だけがこれを見て、指定があれば1回目も2回目以降も CONTINUE、無ければ1回目から SKIP
     （skip_moons や moon_repeat より先に決める）。ほかの moon・干し芋は見ない。
     `sus_players` は Sabotage で選出されたマーダーの表示名。
-    `host_wishes` は `{vrc_name: {round_key: set(ids)}}`。
+    `host_wishes` は `{vrc_name: {round_key: set(ids)}}`。LogMonitor は `{自分の表示名: ツールの続行リスト}` を渡す。
     `follow_host` が False のときは参加者別の情報が無いので Sabotage は
     従来どおり通常判定へ落とす。
     `bloodthirsty_listed` はその窓の続行リストの Bloodbath の枠に Bloodthirsty があるか。
@@ -238,7 +238,7 @@ def _decide_sabotage(instance_type, terror_ids, sus_players, host_wishes,
 
     if instance_type in (config.INSTANCE_YAKIIMO, *config.JUDGE_LIKE_INSTANCES):
         # 選出されたマーダーがマーダー枠で続行を希望している → 自爆
-        # （主催リストに載っていないマーダーは「希望なし」扱い）
+        # （自分以外のマーダーは「希望なし」扱い。LogMonitor は自分のリストだけを渡す）
         for name in murderers:
             if ids & host_wishes.get(name, {}).get(SABOTAGE_MURDER_KEY, set()):
                 return SKIP

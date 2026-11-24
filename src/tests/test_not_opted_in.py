@@ -30,7 +30,6 @@ SKIP_NOTE = LogMonitor.NOT_JOINED_SKIP_NOTE
 LINE = LogMonitor.NOT_JOINED_LINE
 KEY = "Classic/クラシック"
 LISTED, UNLISTED = 99, 12
-BASIS = "（共有リスト）"      # 続行リストの根拠（主催リストの窓で、誰がいるか分からないとき）
 
 
 def _name_of(target) -> str:
@@ -80,8 +79,6 @@ class _Case(unittest.TestCase):
         SharedState.set_follow_utils(False)
         SharedState.set_no_begin_after_continue(False)
         SharedState.set_item_begin_mode(False)
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         resets = (SharedState.continue_round_reset, SharedState.round_freeze_reset,
                   SharedState.speed_freeze_reset, SharedState.equip_freeze_reset)
         for reset in resets:
@@ -119,6 +116,7 @@ class _Case(unittest.TestCase):
         monitor.st.round_seq = 3
         monitor.st.item_id = 0
         monitor.st.held_item_id = 0
+        monitor.st.players_known = True         # ソロの窓（ほかの人の警告は出さない）
         return monitor
 
     @staticmethod
@@ -318,11 +316,11 @@ class TestDecisionLines(_Case):
             (("group", GroupRound.CONTINUE_LISTED), config.INSTANCE_YAKIIMO,
              f"グループ判定: Classic 【全続行 → 続行リストで続行】{NOTE}"),
             (("group", GroupRound.CONTINUE), config.INSTANCE_YAKIIMO, f"グループ判定: Classic 【全続行】{NOTE}"),
-            (("list", True, False), config.INSTANCE_PRIVATE, f"判定: {names} / Classic 【プレイ】{NOTE}{BASIS}"),
+            (("list", True, False), config.INSTANCE_PRIVATE, f"判定: {names} / Classic 【プレイ】{NOTE}"),
             (("list", True, True), config.INSTANCE_PRIVATE,
-             f"判定: {names} / Classic 【プレイ(DTM/Waldo)】{NOTE}{BASIS}"),
+             f"判定: {names} / Classic 【プレイ(DTM/Waldo)】{NOTE}"),
             (("list", False, False), config.INSTANCE_PRIVATE,
-             f"判定: {names} / Classic 【スキップ】{SKIP_NOTE}{BASIS}"),
+             f"判定: {names} / Classic 【スキップ】{SKIP_NOTE}"),
         ]
         for plan, itype, expected in cases:
             with self.subTest(plan=plan):
@@ -330,7 +328,7 @@ class TestDecisionLines(_Case):
                 self.assertEqual(self._lines(monitor), [expected])
 
     def test_the_real_list_plan_prints_one_line(self):
-        for wanted, tag in ((LISTED, "【プレイ】" + NOTE + BASIS), (UNLISTED, "【スキップ】" + SKIP_NOTE + BASIS)):
+        for wanted, tag in ((LISTED, "【プレイ】" + NOTE), (UNLISTED, "【スキップ】" + SKIP_NOTE)):
             monitor = self._monitor(keep_on={KEY: {LISTED}})
             self._not_joined_round(monitor)
             monitor.logs.clear()
