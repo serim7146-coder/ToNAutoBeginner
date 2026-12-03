@@ -105,8 +105,19 @@ class _Rig:
         self.entry._osc = MagicMock()
         test.addCleanup(self.entry.close)
         self.entry._capture_bgr = capture
-        self.entry.wait_for_panel = lambda timeout=None: True
-        self.entry.move = MagicMock(return_value=True)
+        self.panel = True               # wait_for_panel の答え
+        self.move_ok = True             # move の答え
+
+        def wait_for_panel(timeout=None):
+            self.events.append(("wait_for_panel",))
+            return self.panel
+
+        def move(direction, seconds):
+            self.events.append(("move", direction, seconds))
+            return self.move_ok
+
+        self.entry.wait_for_panel = wait_for_panel
+        self.entry.move = MagicMock(side_effect=move)
 
     def names(self):
         return [e[0] for e in self.events]
@@ -134,10 +145,10 @@ class TestRun(unittest.TestCase):
         self.assertEqual(len(rig.picks), 2)
         rig.entry._osc.stop_all.assert_called()
 
-    def test_run_never_moves(self):
+    def test_run_only_walks_forward_once(self):
         rig = _Rig(self)
         self.assertTrue(rig.entry.run())
-        rig.entry.move.assert_not_called()
+        rig.entry.move.assert_called_once_with("forward", config.TON_ENTRY_APPROACH_FORWARD_SEC)
         rig.entry._osc.press.assert_not_called()
 
     def test_flavor_and_music_choose_the_index(self):
@@ -341,7 +352,8 @@ class TestRetries(unittest.TestCase):
     def test_wait_after_an_advance_is_one_second(self):
         rig = _Rig(self)
         self.assertTrue(rig.entry.run())
-        self.assertEqual(rig.events.count(("sleep", config.TON_ENTRY_STEP_WAIT_SEC)), 4, "進んだ画面ごとに 1 回")
+        after_walk = rig.events[rig.names().index("move") + 2:]      # 歩いた後の待ち（TON_ENTRY_SETTLE_SEC）は数えない
+        self.assertEqual(after_walk.count(("sleep", config.TON_ENTRY_STEP_WAIT_SEC)), 4, "進んだ画面ごとに 1 回")
         self.assertEqual(config.TON_ENTRY_STEP_WAIT_SEC, 1.0)
 
 
@@ -424,3 +436,88 @@ def _arrow_shot():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestApproachWalk(unittest.TestCase):
+    """パネルを確かめた後・最初のボタンを探す前に、前へ歩いて止める（警告の画面のボタンを大きく写す）"""
+
+    def test_value_is_one_second(self):
+        self.assertEqual(config.TON_ENTRY_APPROACH_FORWARD_SEC, 1.0)
+
+    def test_walks_after_the_panel_and_before_the_first_search(self):
+        rig = _Rig(self)
+        self.assertTrue(rig.entry.run())
+        names = rig.names()
+        walk = names.index("move")
+        self.assertEqual(rig.events[walk], ("move", "forward", config.TON_ENTRY_APPROACH_FORWARD_SEC))
+        self.assertLess(names.index("wait_for_panel"), walk)
+        self.assertLess(walk, names.index("capture"), "最初のボタンを探す（撮影）より前")
+        self.assertLess(walk, names.index("press_tab"))
+        self.assertEqual(names.count("move"), 1)
+
+    def test_waits_settle_after_the_walk_before_anything_else(self):
+        rig = _Rig(self)
+        rig.entry.run()
+        walk = rig.names().index("move")
+        self.assertEqual(rig.events[walk + 1], ("sleep", config.TON_ENTRY_SETTLE_SEC))
+
+    def test_osc_is_stopped_after_walking(self):
+        """move は歩いた後に必ず入力を解除する（ToNEntry.move）。run は move の後に探し始める"""
+        rig = _Rig(self)
+        rig.entry.run()
+        self.assertTrue(rig.entry.move.called)
+
+    def test_no_walk_when_the_panel_never_appears(self):
+        rig = _Rig(self)
+        rig.panel = False
+        self.assertFalse(rig.entry.run())
+        self.assertNotIn("move", rig.names())
+        self.assertNotIn("click", rig.names())
+
+    def test_no_walk_when_not_allowed(self):
+        rig = _Rig(self)
+        rig.entry._can_operate = lambda: False
+        self.assertFalse(rig.entry.run())
+        self.assertNotIn("move", rig.names())
+
+    def test_failed_walk_stops_before_searching_or_clicking(self):
+        rig = _Rig(self)
+        rig.move_ok = False
+        self.assertFalse(rig.entry.run())
+        self.assertEqual(rig.picks, [])
+        self.assertNotIn("click", rig.names())
+        self.assertNotIn("press_tab", rig.names())
+        rig.entry._osc.stop_all.assert_called()
+        self.assertTrue(any("前へ歩けません" in m for m in rig.logs))
+
+    def test_cancelled_before_the_walk_does_not_walk(self):
+        rig = _Rig(self)
+        rig.running[0] = False
+        self.assertFalse(rig.entry.run())
+        self.assertNotIn("move", rig.names())
+        self.assertEqual(rig.picks, [])
+        self.assertTrue(any("中止" in m for m in rig.logs))
+
+    def test_cancelled_during_the_walk_stops_without_clicking(self):
+        rig = _Rig(self)
+
+        def cancel_while_walking(direction, seconds):
+            rig.events.append(("move", direction, seconds))
+            rig.running[0] = False
+            return False
+        rig.entry.move = MagicMock(side_effect=cancel_while_walking)
+        self.assertFalse(rig.entry.run())
+        self.assertEqual(rig.picks, [])
+        self.assertNotIn("click", rig.names())
+        self.assertTrue(any("中止" in m for m in rig.logs))
+        self.assertFalse(any("前へ歩けません" in m for m in rig.logs))
+
+    def test_real_move_sends_forward_and_stops_all(self):
+        """本物の move（OSC だけ偽物）: /input/MoveForward を押して、必ず解除する"""
+        rig = _Rig(self)
+        entry = ToNEntry.ToNEntry(HWND, osc_port=19990, can_operate=lambda: True)
+        entry._osc = MagicMock()
+        entry._osc.press.return_value = True
+        self.assertTrue(entry.move("forward", 1.0))
+        self.assertEqual(entry._osc.press.call_args[0][:2], ("/input/MoveForward", 1.0))
+        entry._osc.stop_all.assert_called()

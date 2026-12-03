@@ -5121,21 +5121,36 @@ class App(tk.Tk):
                         flavor=flavor,
                         music=music,
                     )
+                    # 警告の画面のボタンを大きく写すため、入室の操作の間は窓を最大にする。
+                    # セーブコードの読み込みと Begin を押した後（途中で止まった時・中止・例外の時も）元へ戻す
+                    placement = None
+                    begin_offset = None
                     try:
+                        placement = WindowOperator.maximize_window(hwnd)
                         if entry.run() and press_begin and not self._entry_stop.is_set():
                             # Begin へ動く前（入室直後の位置でしか見えない）。読み込めなくても Begin は押す
                             entry.load_code(save_code, log_path)
                             if not self._entry_stop.is_set():
                                 offset = SaveLoad.log_size(log_path)
-                                if entry.press_begin() and plush:
-                                    # 次の窓の入室を待たせない（窓ごとに別のスレッドで Verified を待つ）
-                                    TaskStats.thread("mainGUI._plush_after_entry", self._plush_after_entry,
-                                                     window_no, hwnd, log_path, offset, daemon=True).start()
+                                if entry.press_begin():
+                                    begin_offset = offset
                     except Exception as e:
                         DebugLog.exception("mainGUI.worker")
                         self._log("[窓%d] 入室操作でエラー: %s" % (window_no, e))
                     finally:
+                        try:
+                            WindowOperator.restore_placement(hwnd, placement)
+                        except Exception:
+                            DebugLog.exception("mainGUI.worker.restore_placement")
                         entry.close()
+                    if begin_offset is not None and plush:
+                        # 窓を戻した後に。次の窓の入室を待たせない（窓ごとに別のスレッドで Verified を待つ）
+                        try:
+                            TaskStats.thread("mainGUI._plush_after_entry", self._plush_after_entry,
+                                             window_no, hwnd, log_path, begin_offset, daemon=True).start()
+                        except Exception as e:
+                            DebugLog.exception("mainGUI.worker")
+                            self._log("[窓%d] 入室操作でエラー: %s" % (window_no, e))
                 self._log("[入室操作] 完了")
             finally:
                 try:

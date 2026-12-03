@@ -6,7 +6,9 @@ ToN入室直後の選択画面を自動で突破する
   - VRChatにはデスクトップ用のインタラクト入力が無いため、クリックはフォーカスを取って
     実マウスを送る必要がある（OSCでは代替できない）
   - Tab を押している間はカーソルが自由に動く（離すと照準へ戻る）
-  - 選択中は OSC で動かない。選び終わるとワールド側で共通の座標へ移される
+  - 選択の画面の間も OSC で前へ歩ける（2026-12-04 実機）。警告の画面のボタンは入室した場所からだと
+    小さくて見つからないので、パネルを確かめた後に前へ TON_ENTRY_APPROACH_FORWARD_SEC 歩いて近づく。
+    選び終わるとワールド側で全員が共通の座標へ移されるので、歩いた分は戻さない
 
 パネルの出現待ちも、四角が見つかるかで判定する（ロード画面は四隅の青で除外）。
 画面取得はEasy Anti-Cheat下でも PrintWindow で可能。
@@ -289,7 +291,8 @@ class ToNEntry:
         手順は config.TON_ENTRY_STEPS（警告の了解・難易度・音楽・LET ME PLAY）。
         各画面で四角を探し、Tab を押したままカーソルを置いてクリックし、Tab を押したまま画面が進んだかを
         確かめる（進まなければ押し直し、それでも進まなければ次の画面を押さずに止める）。
-        四角が見つからなければ押さずに止める。移動（OSC）はしない。
+        四角が見つからなければ押さずに止める。パネルを確かめた後、最初の四角を探す前に OSC で前へ
+        TON_ENTRY_APPROACH_FORWARD_SEC 歩いて止める（警告の画面のボタンを大きく写すため）。
         """
         if not self._can_operate():
             self._log("入室時の自動操作はプライベートのインスタンスだけで行います → しません")
@@ -299,6 +302,21 @@ class ToNEntry:
             return False
         if not self.wait_for_panel():
             return False
+        if not self._is_running():
+            self._log("入室時操作を中止しました")
+            self._osc.stop_all()
+            return False
+
+        # 警告の画面のボタンは入室した場所からだと小さくて見つからないので、前へ歩いて近づく（歩いた分は戻さない）
+        self._log(f"ボタンへ近づきます（前へ{config.TON_ENTRY_APPROACH_FORWARD_SEC}秒）")
+        if not self.move("forward", config.TON_ENTRY_APPROACH_FORWARD_SEC):
+            self._osc.stop_all()
+            if not self._is_running():
+                self._log("入室時操作を中止しました")
+            else:
+                self._log("⚠ 前へ歩けません → 入室操作を止めます")
+            return False
+        time.sleep(config.TON_ENTRY_SETTLE_SEC)
 
         # パネルを検出しても描画や入力受付が整うまで間があるため、少し待つ
         self._log(f"操作開始まで{config.TON_ENTRY_START_DELAY_SEC}秒待ちます")

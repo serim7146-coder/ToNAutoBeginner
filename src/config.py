@@ -720,10 +720,15 @@ UTILS_WAIT_SEC           = 3.0
 UTILS_EARLY_SEC          = 2.0
 UTILS_POLL_SEC           = 0.1
 
+# 選択の画面が出た後、最初のボタンを探す前に、OSC で前へ歩く長さ。入室した場所からだと警告の画面のボタンが
+# 18×10 画素ほどで見つからない（視野角 100・窓 1920×1080）。1.0 秒歩くと 33×18 画素で 18 個見つかる（2026-12-04 実機）。
+# 歩いた後は TON_ENTRY_SETTLE_SEC 待つ。歩いた分は戻さない
+TON_ENTRY_APPROACH_FORWARD_SEC = 1.0
+
 TON_ENTRY_PANEL_TIMEOUT  = 180.0  # パネル出現を待つ上限（読み込みが重い）
 TON_ENTRY_POLL_SEC       = 2.0    # パネル確認の間隔
 TON_ENTRY_START_DELAY_SEC = 3.0   # パネル検出後、操作を始めるまでの待ち
-TON_ENTRY_SETTLE_SEC     = 1.0    # 移動後、クリックするまでの待ち
+TON_ENTRY_SETTLE_SEC     = 1.0    # 移動後、クリックするまでの待ち（前へ歩いた後・Begin へ動いた後）
 TON_ENTRY_STEP_WAIT_SEC  = 1.0    # 画面が進んだと確かめた後、次の画面の描画を待つ長さ
 
 # ── OSC（窓ごとに別ポートを割り当てる） ──

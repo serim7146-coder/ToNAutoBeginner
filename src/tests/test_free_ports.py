@@ -344,7 +344,9 @@ class TestTheEntryUsesTheRealPort(unittest.TestCase):
         app._log = app.logs.append
         app.after = lambda _ms, fn, *a: fn(*a)
         _Entry.made = []
-        for target, name, value in ((ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _RunNow),
+        for target, name, value in ((WindowOperator, "maximize_window", lambda h: None),      # 実際の窓は触らない
+                                    (WindowOperator, "restore_placement", lambda h, p: True),
+                                    (ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _RunNow),
                                     (SaveLoad, "read_clipboard", lambda: "")):
             p = patch.object(target, name, value)
             p.start()

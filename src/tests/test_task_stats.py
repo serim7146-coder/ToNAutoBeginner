@@ -542,6 +542,8 @@ class TestSitesGoThroughTaskStats(unittest.TestCase):
         app.tabs = [tab]
         app._entry_stop = threading.Event()
         with patch.object(ToNEntry, "ToNEntry", return_value=entry), \
+             patch.object(WindowOperator, "maximize_window", return_value=None), \
+             patch.object(WindowOperator, "restore_placement", return_value=True), \
              patch.object(SaveLoad, "read_clipboard", return_value=""), \
              patch.object(SaveLoad, "log_size", return_value=7):
             mainGUI.App._run_ton_entry(app)
