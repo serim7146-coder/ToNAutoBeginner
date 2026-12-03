@@ -114,5 +114,61 @@ class TestEntryPanel(unittest.TestCase):
         self.assertNotIn("usr_", text)
 
 
+class TestGroupBox(unittest.TestCase):
+    def test_box_contains_the_whole_group_with_a_margin(self):
+        img = scene(1080, THREE)
+        x0, y0, x1, y1 = EntryPanel.group_box(img, 1080, 3)
+        margin = config.TON_ENTRY_CHANGE_MARGIN_RATIO * 90
+        self.assertLessEqual(x0, 560 - margin + 3)
+        self.assertGreaterEqual(x1, 1160 + 220 + margin - 3)
+        self.assertLess(y0, 500)
+        self.assertGreater(y1, 590)
+        self.assertGreaterEqual(x0, 0)
+        self.assertLessEqual(x1, img.shape[1])
+
+    def test_none_when_the_count_is_wrong_or_empty(self):
+        self.assertIsNone(EntryPanel.group_box(scene(1080, THREE[:2]), 1080, 3))
+        self.assertIsNone(EntryPanel.group_box(blank(1080), 1080, None))
+
+    def test_box_is_inside_the_picture_at_the_edge(self):
+        img = scene(1080, [(0, 0, 220, 90), (300, 0, 220, 90)])
+        x0, y0, x1, y1 = EntryPanel.group_box(img, 1080, None)
+        self.assertGreaterEqual(x0, 0)
+        self.assertGreaterEqual(y0, 0)
+
+
+class TestRegionChanged(unittest.TestCase):
+    BOX = (100, 100, 500, 300)
+
+    def _img(self):
+        return np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    def test_same_picture_is_not_changed(self):
+        self.assertFalse(EntryPanel.region_changed(self._img(), self._img(), self.BOX))
+
+    def test_a_change_in_the_box_is_changed(self):
+        after = self._img()
+        after[150:250, 150:450] = 120
+        self.assertTrue(EntryPanel.region_changed(self._img(), after, self.BOX))
+
+    def test_a_change_only_outside_the_box_is_not_changed(self):
+        after = self._img()
+        after[600:1000, 800:1800] = 255
+        self.assertFalse(EntryPanel.region_changed(self._img(), after, self.BOX))
+
+    def test_a_tiny_change_in_the_box_is_not_changed(self):
+        after = self._img()
+        after[150:160, 150:160] = 255          # 矢印ほどの小さな変化
+        self.assertFalse(EntryPanel.region_changed(self._img(), after, self.BOX))
+
+    def test_different_sizes_count_as_changed(self):
+        self.assertTrue(EntryPanel.region_changed(self._img(), np.zeros((720, 1280, 3), dtype=np.uint8), self.BOX))
+
+    def test_no_box_compares_the_whole_picture(self):
+        after = self._img()
+        after[600:1000, 800:1800] = 255
+        self.assertTrue(EntryPanel.region_changed(self._img(), after, None))
+
+
 if __name__ == "__main__":
     unittest.main()

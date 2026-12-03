@@ -2,7 +2,7 @@
 ToN入室直後の選択画面を自動で突破する
 
 選択画面の 4 つは、画面から四角（ボタンの枠。EntryPanel）を探し、Tab を押したまま
-カーソルをその上へ置いてクリックする。
+カーソルをその上へ置いてクリックし、画面が進んだと確かめるまで Tab を押したままにする。
   - VRChatにはデスクトップ用のインタラクト入力が無いため、クリックはフォーカスを取って
     実マウスを送る必要がある（OSCでは代替できない）
   - Tab を押している間はカーソルが自由に動く（離すと照準へ戻る）
@@ -158,7 +158,9 @@ class ToNEntry:
     # ── 一連の流れ ────────────────────────────
 
     def _find_button(self, step: dict):
-        """1 画面ぶん、四角が出るのを TON_ENTRY_STEP_FIND_SEC の間待ち、押す点（画面の座標）を返す。
+        """1 画面ぶん、四角が出るのを TON_ENTRY_STEP_FIND_SEC の間待ち、(押す点（画面の座標）・その撮影・
+        押したボタンの組の四角) を返す。撮影と四角は、押した後に画面が進んだかを見るための「押す前」。
+        撮影はメモリの中だけ（書き出さない）。四角は撮影の中の座標（組が取れなければ None＝画像全体）。
         step は label・expect・pick（押す番号。整数）。見つからなければ数字だけを debug.log に書いて None
         （今の移動方式には戻さない）"""
         label = step["label"]
@@ -175,7 +177,8 @@ class ToNEntry:
             point = (EntryPanel.pick(bgr, height, step["expect"], step["pick"])
                      if bgr is not None else None)
             if point is not None:
-                return (int(round(point[0] + origin[0])), int(round(point[1] + origin[1])))
+                screen = (int(round(point[0] + origin[0])), int(round(point[1] + origin[1])))
+                return screen, bgr, EntryPanel.group_box(bgr, height, step["expect"])
             if time.time() + config.TON_ENTRY_POLL_SEC > deadline:
                 break
             time.sleep(config.TON_ENTRY_POLL_SEC)
@@ -185,11 +188,14 @@ class ToNEntry:
                        + (EntryPanel.miss_numbers(bgr, height, step["expect"]) if bgr is not None else "撮影なし"))
         return None
 
-    def _click_point(self, point, label: str) -> bool:
-        """鍵の中で前面を借りて: Tab を押したまま → カーソルを point（画面の座標）へ → クリック。
-        どの終わり方でも Tab を離し、前面とカーソルを返す。Tab を押すとカーソルが照準へ戻るので、
-        置くのは必ず Tab の後。Tab を押してから TON_ENTRY_TAB_SETTLE_SEC 待つのは、VRChat が
-        カーソルを真ん中へ戻し終えてから置くため"""
+    def _click_point(self, point, label: str, before, box) -> bool:
+        """鍵の中で前面を借りて: Tab を押したまま → カーソルを point（画面の座標）へ → クリック →
+        **Tab を押したまま**画面が進んだか（before＝押す前の撮影の box の中が変わったか）を確かめる。
+        進んだら True。進まなければ、Tab を押したまま、カーソルを置き直して押し直す（TON_ENTRY_CLICK_RETRIES 回まで）。
+        それでも進まなければ「⚠ …を押しても画面が進みません」を出して False。どの終わり方でも Tab を離し、
+        前面とカーソルを返す。Tab を左ボタンを離した直後に離すと、クリックがゲームへ届かない（2026-12-03 実機）。
+        Tab を押すとカーソルが照準へ戻るので、置くのは必ず Tab の後。Tab を押してから
+        TON_ENTRY_TAB_SETTLE_SEC 待つのは、VRChat がカーソルを真ん中へ戻し終えてから置くため"""
         with SharedState._GLOBAL_ACTION_LOCK:
             if not self._is_running() or not self._can_operate():
                 return False
@@ -204,13 +210,26 @@ class ToNEntry:
                 tab = True
                 if config.TON_ENTRY_TAB_SETTLE_SEC > 0:
                     time.sleep(config.TON_ENTRY_TAB_SETTLE_SEC)
-                if not self._place_cursor(point):
-                    return False
-                if not self._still_ours():
-                    return False
-                WindowOperator.mouse_click(config.TON_ENTRY_CLICK_SEC)
-                self._log(f"クリック（{label}）")
-                return True
+                for attempt in range(config.TON_ENTRY_CLICK_RETRIES + 1):
+                    if attempt:
+                        self._log(f"{label}: 画面が進みません → 押し直し {attempt} 回目")
+                        DebugLog.write(f"[入室操作] {label}: 押し直し {attempt} 回目")
+                    if not self._place_cursor(point):
+                        return False
+                    if not self._still_ours():
+                        return False
+                    WindowOperator.mouse_click(config.TON_ENTRY_CLICK_SEC)
+                    if not attempt:
+                        self._log(f"クリック（{label}）")
+                    advanced = self._wait_advanced(before, box)
+                    if advanced is not None:
+                        DebugLog.write(f"[入室操作] {label}: 押した → 進んだ（{advanced:.1f}秒）")
+                        return True
+                    if not self._is_running():
+                        return False
+                self._log(f"⚠ {label}を押しても画面が進みません → 入室操作を止めます")
+                DebugLog.write(f"[入室操作] {label}: {config.TON_ENTRY_CLICK_RETRIES + 1} 回押しても進まない")
+                return False
             finally:
                 try:
                     if tab:
@@ -221,6 +240,25 @@ class ToNEntry:
                     finally:
                         if cursor is not None:
                             WindowOperator.set_cursor_position(cursor)
+
+    def _wait_advanced(self, before, box):
+        """押した後、TON_ENTRY_ADVANCE_POLL_SEC ごとに撮って、before の box の中が変わったか
+        （EntryPanel.region_changed）を TON_ENTRY_ADVANCE_TIMEOUT_SEC まで見る。変わったら押してからの秒数・
+        変わらなければ（止められた時も）None。撮影はメモリの中だけ（書き出さない）"""
+        start = time.time()
+        deadline = start + config.TON_ENTRY_ADVANCE_TIMEOUT_SEC
+        while self._is_running():
+            time.sleep(config.TON_ENTRY_ADVANCE_POLL_SEC)
+            try:
+                after = self._capture_bgr()
+            except Exception:
+                DebugLog.exception("ToNEntry._wait_advanced")
+                after = None
+            if after is not None and EntryPanel.region_changed(before, after, box):
+                return max(0.0, time.time() - start)
+            if time.time() >= deadline:
+                return None
+        return None
 
     def _step_index(self, step: dict) -> int:
         """step["pick"] を番号にする。整数はそのまま・"flavor" は難易度・"music" は音楽"""
@@ -235,7 +273,8 @@ class ToNEntry:
         """入室時の選択画面を順に突破する。
 
         手順は config.TON_ENTRY_STEPS（警告の了解・難易度・音楽・LET ME PLAY）。
-        各画面で四角を探し、Tab を押したままカーソルを置いてクリックする。
+        各画面で四角を探し、Tab を押したままカーソルを置いてクリックし、Tab を押したまま画面が進んだかを
+        確かめる（進まなければ押し直し、それでも進まなければ次の画面を押さずに止める）。
         四角が見つからなければ押さずに止める。移動（OSC）はしない。
         """
         if not self._can_operate():
@@ -256,12 +295,13 @@ class ToNEntry:
                 self._log("入室時操作を中止しました")
                 self._osc.stop_all()
                 return False
-            point = self._find_button({**step, "pick": self._step_index(step)})
-            if point is None:
+            found = self._find_button({**step, "pick": self._step_index(step)})
+            if found is None:
                 self._log(f"⚠ {step['label']}のボタンが見つかりません → 入室操作を止めます")
                 self._osc.stop_all()
                 return False
-            if not self._click_point(point, step["label"]):
+            point, before, box = found
+            if not self._click_point(point, step["label"], before, box):
                 self._osc.stop_all()
                 return False
             time.sleep(config.TON_ENTRY_STEP_WAIT_SEC)
@@ -446,8 +486,8 @@ class ToNEntry:
         return self._is_running() and WindowOperator.foreground_hwnd() == self._hwnd
 
     def _paste_code(self, code: str, found) -> str:
-        """鍵の中で前面を借りて: Tab を押したまま → カーソルをコード欄へ → クリック → Tab を離す →
-        入力欄が出るのを待つ → コードをクリップボードへ入れ直す → Ctrl+V → Enter。
+        """鍵の中で前面を借りて: Tab を押したまま → カーソルをコード欄へ → クリック → 入力欄が出るのを
+        Tab を押したまま待つ → Tab を離す → コードをクリップボードへ入れ直す → Ctrl+V → Enter。
         どの終わり方でも Tab を離し、前面とカーソルを返す。"pasted" か、貼らなかった理由"""
         with SharedState._GLOBAL_ACTION_LOCK:
             if not self._is_running() or not self._can_operate():
@@ -472,10 +512,12 @@ class ToNEntry:
                     return "中止" if not self._is_running() else "前面でなくなった"
                 DebugLog.write(f"[コードの読み込み] コード欄をクリック {point}")
                 WindowOperator.mouse_click(config.SAVELOAD_CLICK_SEC)
-                WindowOperator.release_tab()
-                tab = False
+                # 左ボタンを離した直後に Tab を離すと、クリックがゲームへ届かない。入力欄が出た（クリックが
+                # 効いた）と確かめるまで Tab を押したままにして、その後に離す
                 if not self._wait_input_box():
                     return "入力欄が出ない" if self._is_running() else "中止"
+                WindowOperator.release_tab()
+                tab = False
                 # 出た直後はまだ文字を受け付けないことがある（ES）。少し待ってから貼る
                 time.sleep(config.SAVELOAD_SETTLE_SEC)
                 if not self._still_ours():

@@ -27,6 +27,7 @@ class _World:
         self.running = True
         self.box_after = box_after          # 入力欄が出るまでの撮影の回数（None は出ない）
         self.box_polls = 0
+        self.polls_at_tab_up = []           # Tab を離した時までに、入力欄を見た回数
         self.log_line = log_line
         self.stop_at = stop_at              # この出来事のときに中止（入室操作を中止）
         self.front_lost_at = front_lost_at
@@ -102,7 +103,7 @@ class _World:
                 (WindowOperator, "client_height", lambda h: 1440),
                 (WindowOperator, "client_size", lambda h: (2560, 1440)),
                 (WindowOperator, "press_tab", lambda: event(("tab_down",))),
-                (WindowOperator, "release_tab", lambda: event(("tab_up",))),
+                (WindowOperator, "release_tab", lambda: (w.polls_at_tab_up.append(w.box_polls), event(("tab_up",)))[1]),
                 (WindowOperator, "mouse_click", lambda sec, pause=False: event(("click", sec))),
                 (WindowOperator, "send_keys", keys),
                 (SaveLoad, "find_codebox", lambda bgr, h: FOUND),
@@ -145,6 +146,20 @@ class TestTheSequence(unittest.TestCase):
             ("cursor", (11, 22))])
         self.assertEqual(world.clipboard, [CODE], "最初に読んだコードを入れ直してから貼る")
         self.assertIn("✅ コードを読み込みました", world.logs)
+
+    def test_tab_is_held_until_the_input_box_is_seen(self):
+        """左ボタンを離した直後に Tab を離すと、クリックがゲームへ届かない。入力欄が出たと確かめてから離す"""
+        world = _World(self, box_after=3)
+        self.assertEqual(world.entry().load_code(CODE, world.log_path), "loaded")
+        self.assertEqual(world.polls_at_tab_up, [3], "入力欄を 3 回見て、出たのを確かめた後に Tab を離す")
+        self.assertLess(world.kinds().index("click"), world.kinds().index("tab_up"))
+        self.assertLess(world.kinds().index("tab_up"), world.kinds().index("clipboard"), "貼るのは Tab を離した後")
+
+    def test_tab_is_held_for_the_whole_wait_when_the_box_never_comes(self):
+        world = _World(self, box_after=None)
+        world.entry().load_code(CODE, world.log_path)
+        self.assertEqual(len(world.polls_at_tab_up), 1)
+        self.assertGreater(world.polls_at_tab_up[0], 1, "待っている間は Tab を押したまま。最後は必ず離す")
 
     def test_the_lock_is_held_while_in_front(self):
         world = _World(self)
