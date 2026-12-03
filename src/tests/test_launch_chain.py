@@ -87,7 +87,9 @@ class TestTheChainActs(unittest.TestCase):
         SharedState.set_item_fetch(False)
         SharedState.set_speed_detect(True)
         _Entry.made, _Thread.plush = [], []
-        for target, name, value in ((ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _Thread),
+        for target, name, value in ((WindowOperator, "maximize_window", lambda h: None),      # 実際の窓は触らない
+                                    (WindowOperator, "restore_placement", lambda h, p: True),
+                                    (ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _Thread),
                                     (SaveLoad, "log_size", lambda p: 1234),
                                     (SaveLoad, "read_clipboard", lambda: "")):
             p = patch.object(target, name, value)

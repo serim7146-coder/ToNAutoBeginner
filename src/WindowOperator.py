@@ -918,6 +918,53 @@ def restore_without_activating(hwnd: int) -> bool:
     return True
 
 
+def maximize_window(hwnd: int):
+    """窓を最大にし、その前の状態（GetWindowPlacement の値。restore_placement へ渡す）を返す。
+    取れなかった・最大にできなかったら None（その時は何も変えていない）。最大化されていた窓はそのまま。
+    最大にしても前面は奪わない。前面になったら、前の窓へ返す（restore_without_activating と同じ）"""
+    before = foreground_hwnd()
+    try:
+        placement = win32gui.GetWindowPlacement(hwnd)
+        flags, show, pt_min, pt_max, normal = placement
+        if show != win32con.SW_SHOWMAXIMIZED:
+            win32gui.SetWindowPlacement(hwnd, (flags, win32con.SW_SHOWMAXIMIZED, pt_min, pt_max, normal))
+    except Exception:
+        DebugLog.exception("WindowOperator.maximize_window")
+        return None
+    DebugLog.write(f"[操作] 窓を最大にする hwnd={int(hwnd):#x}（前は {tuple(placement[4])}・状態 {placement[1]}）")
+    _give_back_front(hwnd, before, "最大にしたら")
+    return placement
+
+
+def restore_placement(hwnd: int, placement) -> bool:
+    """maximize_window が返した状態へ窓を戻す。前面は奪わない（SetWindowPlacement に SW_SHOWNOACTIVATE。
+    それでも前面になったら前の窓へ返す）。もとが最大化なら最大化のまま。placement が None なら何もしない。
+    例外は投げない"""
+    if placement is None:
+        return True
+    before = foreground_hwnd()
+    try:
+        flags, show, pt_min, pt_max, normal = placement
+        command = {win32con.SW_SHOWMAXIMIZED: win32con.SW_SHOWMAXIMIZED,
+                   win32con.SW_SHOWMINIMIZED: win32con.SW_SHOWMINNOACTIVE}.get(show, win32con.SW_SHOWNOACTIVATE)
+        if command == win32con.SW_SHOWMAXIMIZED and win32gui.GetWindowPlacement(hwnd)[1] == command:
+            return True                     # もとが最大化で、今も最大化
+        win32gui.SetWindowPlacement(hwnd, (flags, command, pt_min, pt_max, normal))
+    except Exception:
+        DebugLog.exception("WindowOperator.restore_placement")
+        return False
+    DebugLog.write(f"[操作] 窓を元の状態へ戻す（前面にしない） hwnd={int(hwnd):#x} → {tuple(normal)}・状態 {show}")
+    _give_back_front(hwnd, before, "元へ戻したら")
+    return True
+
+
+def _give_back_front(hwnd: int, before: int, when: str) -> None:
+    """窓の状態を変えたら hwnd が前面になった時だけ、前にあった窓（before）を前面へ返す"""
+    if before and before != hwnd and foreground_hwnd() == hwnd:
+        DebugLog.write(f"[操作] {when}前面になりました → hwnd={int(before):#x} へ戻します")
+        focus_window(before)
+
+
 def send_keys(keys: str):
     """前面の窓へキーの組み合わせを押して離す（例 "alt+enter"）"""
     DebugLog.write(f"[操作] 前面キー {keys}")

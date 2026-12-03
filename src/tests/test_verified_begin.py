@@ -65,6 +65,7 @@ class TestToNEntry(unittest.TestCase):
         entry = self._entry()
         slept = []
         with patch.object(entry, "wait_for_panel", return_value=True), \
+             patch.object(entry, "move", return_value=True), \
              patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
              patch.object(entry, "_click_point", return_value=True), \
              patch.object(entry._osc, "stop_all"), \
@@ -76,6 +77,8 @@ class TestToNEntry(unittest.TestCase):
         entry = self._entry()
         actions = []
         with patch.object(entry, "wait_for_panel", return_value=True), \
+             patch.object(entry, "move",
+                          side_effect=lambda d, sec: actions.append(("move", d)) or True), \
              patch.object(entry, "_find_button",
                           side_effect=lambda step: actions.append(("find", step["label"])) or ((10, 20), None, None)), \
              patch.object(entry, "_click_point",
@@ -84,7 +87,7 @@ class TestToNEntry(unittest.TestCase):
              patch.object(ToNEntry.time, "sleep"):
             self.assertTrue(entry.run())
         # 設定から期待値を組み立てる（手順は調整で変わるため直書きしない）
-        expected = []
+        expected = [("move", "forward")]            # 最初のボタンを探す前に前へ歩く
         for step in config.TON_ENTRY_STEPS:
             expected.append(("find", step["label"]))
             expected.append(("click", step["label"]))
@@ -104,6 +107,7 @@ class TestToNEntry(unittest.TestCase):
     def test_run_aborts_when_click_fails(self):
         entry = self._entry()
         with patch.object(entry, "wait_for_panel", return_value=True), \
+             patch.object(entry, "move", return_value=True), \
              patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
              patch.object(entry, "_click_point", return_value=False), \
              patch.object(entry._osc, "stop_all") as mock_stop, \

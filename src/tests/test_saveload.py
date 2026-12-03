@@ -411,7 +411,9 @@ class TestTheEntryFlow(unittest.TestCase):
         app.after = lambda _ms, fn, *a: fn(*a)
         _Entry.made = []
         reads = []
-        for target, name, value in ((ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", RunNow),
+        for target, name, value in ((WindowOperator, "maximize_window", lambda h: None),      # 実際の窓は触らない
+                                    (WindowOperator, "restore_placement", lambda h, p: True),
+                                    (ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", RunNow),
                                     (SaveLoad, "read_clipboard", lambda: reads.append(1) or CODE)):
             p = patch.object(target, name, value)
             p.start()
