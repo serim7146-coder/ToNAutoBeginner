@@ -671,7 +671,7 @@ TON_ENTRY_RECTNESS_MIN    = 0.70   # 長方形らしさ（輪郭の面積 / 外�
 TON_ENTRY_MIN_SIDE_RATIO  = 0.008  # 窓の高さに対する四角の最小辺
 TON_ENTRY_ROW_TOL         = 0.6    # 同じ行とみなす y のずれ（四角の高さ比）
 TON_ENTRY_SIZE_TOL        = 0.25   # 同じ大きさとみなす幅・高さのずれ
-TON_ENTRY_CLICK_SEC       = 0.15   # ボタンを押している長さ
+TON_ENTRY_CLICK_SEC       = 0.04   # ボタンを押している長さ（ItemFetch と同じ。押した後は Tab を押したまま画面が進むのを待つ）
 # Tab を押してからカーソルを置くまで（入室の選択画面・コード欄）。CLICK_TAB_LEAD_SEC（0.03）ではない——
 # あちらは「カーソルを動かさずに押す」ときの、Tab とクリックが同じフレームにならないための待ち。
 # こちらは VRChat が Tab を読んでカーソルを真ん中へ戻し終えるのを待つ必要があり、短いと
@@ -679,6 +679,13 @@ TON_ENTRY_CLICK_SEC       = 0.15   # ボタンを押している長さ
 # FETCH_TAB_SETTLE_SEC と同じ値から始める。重い窓で足りなければここを伸ばす
 TON_ENTRY_TAB_SETTLE_SEC = 0.1
 TON_ENTRY_STEP_FIND_SEC   = 20.0   # 1 画面ぶん、四角が出るのを待つ上限
+# 押した後、Tab を押したまま、押したボタンの組のあたりの画像が変わった（画面が進んだ）かを見る。
+# 左ボタンを離した直後に Tab を離すと、クリックがゲームへ届かない（2026-12-03 実機）
+TON_ENTRY_ADVANCE_TIMEOUT_SEC = 1.0    # 進んだかを見る上限
+TON_ENTRY_ADVANCE_POLL_SEC    = 0.1    # 撮って見る間隔
+TON_ENTRY_CLICK_RETRIES       = 2      # 進まない時の押し直しの上限（1 画面につき。合わせて 3 回押す）
+TON_ENTRY_CHANGE_MIN          = 4.0    # 組の四角の中の画素の差の平均（0〜255）がこれ以上なら「変わった」。実機で調整する
+TON_ENTRY_CHANGE_MARGIN_RATIO = 0.3    # 組の四角を、四角の高さのこの倍だけ広げた範囲を見る
 
 # 選択画面を抜けた後、ロビーのBeginまで移動する量（実測）
 # 入室直後は位置が違うため、ラウンド終了後の BEGIN_FORWARD_SEC とは別の値。
@@ -717,7 +724,7 @@ TON_ENTRY_PANEL_TIMEOUT  = 180.0  # パネル出現を待つ上限（読み込�
 TON_ENTRY_POLL_SEC       = 2.0    # パネル確認の間隔
 TON_ENTRY_START_DELAY_SEC = 3.0   # パネル検出後、操作を始めるまでの待ち
 TON_ENTRY_SETTLE_SEC     = 1.0    # 移動後、クリックするまでの待ち
-TON_ENTRY_STEP_WAIT_SEC  = 3.0    # クリック後、次の画面が出るまでの待ち
+TON_ENTRY_STEP_WAIT_SEC  = 1.0    # 画面が進んだと確かめた後、次の画面の描画を待つ長さ
 
 # ── OSC（窓ごとに別ポートを割り当てる） ──
 # VRChatは既定でUDP 9000を掴む。多重起動では --osc= で分けないと競合する。

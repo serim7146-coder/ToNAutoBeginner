@@ -124,6 +124,38 @@ def pick(bgr, client_height, expect, index):
     return (rect["cx"], rect["cy"])
 
 
+def group_box(bgr, client_height, expect):
+    """pick が選ぶ組（いちばん多い組）の四角を全部含む外接の四角 (x0, y0, x1, y1) を、
+    四角の高さの TON_ENTRY_CHANGE_MARGIN_RATIO 倍だけ広げて返す（画像の外へは出さない）。
+    組が無い・expect が整数で個数が違えば None。押した後に画面が進んだかを見る範囲"""
+    group = best_group(bgr, client_height)
+    if not group or (expect is not None and len(group) != expect):
+        return None
+    margin = config.TON_ENTRY_CHANGE_MARGIN_RATIO * max(r["h"] for r in group)
+    height, width = bgr.shape[:2]
+    x0 = max(0, int(min(r["x"] for r in group) - margin))
+    y0 = max(0, int(min(r["y"] for r in group) - margin))
+    x1 = min(width, int(max(r["x"] + r["w"] for r in group) + margin + 1))
+    y1 = min(height, int(max(r["y"] + r["h"] for r in group) + margin + 1))
+    return (x0, y0, x1, y1)
+
+
+def region_changed(before, after, box) -> bool:
+    """2 つの画像の box (x0, y0, x1, y1) の中で、画素の差（絶対値）の平均が TON_ENTRY_CHANGE_MIN 以上か。
+    box が None なら画像全体。大きさが違う画像は比べられないので、変わったとみなす（窓の大きさが変わった）"""
+    import numpy as np
+    if before.shape != after.shape:
+        return True
+    if box is not None:
+        x0, y0, x1, y1 = box
+        before = before[y0:y1, x0:x1]
+        after = after[y0:y1, x0:x1]
+    if before.size == 0:
+        return False
+    diff = np.abs(before.astype(np.int16) - after.astype(np.int16))
+    return float(diff.mean()) >= config.TON_ENTRY_CHANGE_MIN
+
+
 def miss_numbers(bgr, client_height, expect=None) -> str:
     """見つからなかったときに debug.log に書く数字だけ。名前も座標の意味も出さない"""
     holes, rects = _scan(bgr, client_height)

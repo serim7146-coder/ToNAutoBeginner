@@ -65,7 +65,7 @@ class TestToNEntry(unittest.TestCase):
         entry = self._entry()
         slept = []
         with patch.object(entry, "wait_for_panel", return_value=True), \
-             patch.object(entry, "_find_button", return_value=(10, 20)), \
+             patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
              patch.object(entry, "_click_point", return_value=True), \
              patch.object(entry._osc, "stop_all"), \
              patch.object(ToNEntry.time, "sleep", side_effect=slept.append):
@@ -77,9 +77,9 @@ class TestToNEntry(unittest.TestCase):
         actions = []
         with patch.object(entry, "wait_for_panel", return_value=True), \
              patch.object(entry, "_find_button",
-                          side_effect=lambda step: actions.append(("find", step["label"])) or (10, 20)), \
+                          side_effect=lambda step: actions.append(("find", step["label"])) or ((10, 20), None, None)), \
              patch.object(entry, "_click_point",
-                          side_effect=lambda point, label: actions.append(("click", label)) or True), \
+                          side_effect=lambda point, label, before, box: actions.append(("click", label)) or True), \
              patch.object(entry._osc, "stop_all"), \
              patch.object(ToNEntry.time, "sleep"):
             self.assertTrue(entry.run())
@@ -104,7 +104,7 @@ class TestToNEntry(unittest.TestCase):
     def test_run_aborts_when_click_fails(self):
         entry = self._entry()
         with patch.object(entry, "wait_for_panel", return_value=True), \
-             patch.object(entry, "_find_button", return_value=(10, 20)), \
+             patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
              patch.object(entry, "_click_point", return_value=False), \
              patch.object(entry._osc, "stop_all") as mock_stop, \
              patch.object(ToNEntry.time, "sleep"):
