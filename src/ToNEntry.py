@@ -190,7 +190,8 @@ class ToNEntry:
 
     def _click_point(self, point, label: str, before, box) -> bool:
         """鍵の中で前面を借りて: Tab を押したまま → カーソルを point（画面の座標）へ → クリック →
-        **Tab を押したまま**画面が進んだか（before＝押す前の撮影の box の中が変わったか）を確かめる。
+        **Tab を押したまま**画面が進んだか（押す直前に撮った画像の box の中が変わったか）を確かめる。
+        before は Tab の前の撮影で、押す直前に撮れなかった時だけ使う。
         進んだら True。進まなければ、Tab を押したまま、カーソルを置き直して押し直す（TON_ENTRY_CLICK_RETRIES 回まで）。
         それでも進まなければ「⚠ …を押しても画面が進みません」を出して False。どの終わり方でも Tab を離し、
         前面とカーソルを返す。Tab を左ボタンを離した直後に離すと、クリックがゲームへ届かない（2026-12-03 実機）。
@@ -218,10 +219,14 @@ class ToNEntry:
                         return False
                     if not self._still_ours():
                         return False
+                    # 比べる「押す前」は、Tab を押して置いた後・押す直前の撮影（毎回撮り直す）。
+                    # Tab の前の撮影だと、Tab を押している間に組の中へ写るカーソルの矢印で「変わった」と判定される。
+                    # 撮れなければ Tab の前の撮影を使う
+                    base = self._shot_or(before)
                     WindowOperator.mouse_click(config.TON_ENTRY_CLICK_SEC)
                     if not attempt:
                         self._log(f"クリック（{label}）")
-                    advanced = self._wait_advanced(before, box)
+                    advanced = self._wait_advanced(base, box)
                     if advanced is not None:
                         DebugLog.write(f"[入室操作] {label}: 押した → 進んだ（{advanced:.1f}秒）")
                         return True
@@ -240,6 +245,15 @@ class ToNEntry:
                     finally:
                         if cursor is not None:
                             WindowOperator.set_cursor_position(cursor)
+
+    def _shot_or(self, fallback):
+        """今の撮影（メモリの中だけ）。撮れなければ fallback"""
+        try:
+            shot = self._capture_bgr()
+        except Exception:
+            DebugLog.exception("ToNEntry._shot_or")
+            shot = None
+        return fallback if shot is None else shot
 
     def _wait_advanced(self, before, box):
         """押した後、TON_ENTRY_ADVANCE_POLL_SEC ごとに撮って、before の box の中が変わったか

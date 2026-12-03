@@ -28,6 +28,8 @@ class _Rig:
         self.logs = []
         self.debug = []
         self.clock = [0.0]
+        self.tab_down = False
+        self.arrow = False              # True なら、Tab を押している間、組の四角の中にカーソルの矢印が写る
         self.screen = 0                 # 今の画面の番号。押して進むたびに増え、撮影の明るさが変わる
         self.clicks = 0
         # n 回目（全体の通し番号。1 から）のクリックで画面が進むか
@@ -53,7 +55,18 @@ class _Rig:
 
         def capture():
             self.events.append(("capture",))
-            return _shot(self.screen * 60)
+            img = _shot(self.screen * 60)
+            if self.arrow and self.tab_down:
+                img[150:250, 150:450] = 200
+            return img
+
+        def press_tab():
+            self.tab_down = True
+            self.events.append(("press_tab",))
+
+        def release_tab():
+            self.tab_down = False
+            self.events.append(("release_tab",))
 
         def sleep(sec=0, *a):
             self.clock[0] += sec
@@ -73,8 +86,8 @@ class _Rig:
                 (WindowOperator, "set_cursor_position", set_cursor),
                 (WindowOperator, "borrow_front", lambda h: (True, "loan")),
                 (WindowOperator, "return_front", lambda loan: self.events.append(("return_front",))),
-                (WindowOperator, "press_tab", ev("press_tab")),
-                (WindowOperator, "release_tab", ev("release_tab")),
+                (WindowOperator, "press_tab", press_tab),
+                (WindowOperator, "release_tab", release_tab),
                 (EntryPanel, "group_box", lambda bgr, height, expect: BOX),
                 (WindowOperator, "mouse_click", click),
                 (ToNEntry.DebugLog, "write", self.debug.append),
@@ -345,6 +358,68 @@ class TestFindButtonReturnsTheBeforeShot(unittest.TestCase):
         self.assertTrue(rig.entry.run())
         names = rig.names()
         self.assertLess(names.index("capture"), names.index("press_tab"))
+
+
+class TestBaselineIsTakenJustBeforeTheClick(unittest.TestCase):
+    """比べる「押す前」は、Tab を押して置いた後・押す直前の撮影。Tab の前の撮影ではない"""
+
+    def test_a_shot_is_taken_between_placing_the_cursor_and_the_click(self):
+        rig = _Rig(self)
+        self.assertTrue(rig.entry._click_point((300, 400), "テスト", _shot(0), BOX))
+        ev = rig.events
+        tab = ev.index(("press_tab",))
+        cursor = ev.index(("set_cursor", (300, 400)))
+        click = ev.index(("click", config.TON_ENTRY_CLICK_SEC))
+        shots = [i for i, e in enumerate(ev) if e == ("capture",)]
+        self.assertLess(tab, cursor)
+        self.assertTrue(any(cursor < i < click for i in shots), "置いた後・押す前に撮る")
+        self.assertFalse(any(i < cursor for i in shots), "Tab を押した後に置く前の撮影は無い")
+        self.assertTrue(any(i > click for i in shots), "押した後にも撮る")
+
+    def test_an_arrow_that_appears_with_tab_is_not_an_advance(self):
+        """Tab の前の撮影と押す直前の撮影は違う（矢印が写る）。押した後が押す直前と同じなら「進まない」"""
+        rig = _Rig(self)
+        rig.arrow = True
+        rig.advances = lambda n: False
+        before_tab = _shot(0)                       # Tab の前の撮影（矢印なし）
+        self.assertFalse(rig.entry._click_point((300, 400), "テスト", before_tab, BOX))
+        self.assertEqual(rig.names().count("click"), 3)
+        self.assertTrue(any("画面が進みません" in m for m in rig.logs))
+        # Tab の前の撮影と比べていたら、矢印だけで「変わった」になる（この前提が成り立つこと）
+        self.assertTrue(EntryPanel.region_changed(before_tab, _arrow_shot(), BOX))
+
+    def test_an_arrow_with_a_real_advance_is_an_advance(self):
+        rig = _Rig(self)
+        rig.arrow = True
+        self.assertTrue(rig.entry._click_point((300, 400), "テスト", _shot(0), BOX))
+        self.assertEqual(rig.names().count("click"), 1)
+
+    def test_the_shot_is_taken_again_for_every_retry(self):
+        rig = _Rig(self)
+        rig.advances = lambda n: n >= 3
+        self.assertTrue(rig.entry._click_point((300, 400), "テスト", _shot(0), BOX))
+        ev = rig.events
+        clicks = [i for i, e in enumerate(ev) if e[0] == "click"]
+        cursors = [i for i, e in enumerate(ev) if e[0] == "set_cursor" and e[1] == (300, 400)]
+        self.assertEqual(len(clicks), 3)
+        self.assertEqual(len(cursors), 3, "押し直しのたびに置き直す")
+        for cursor, click in zip(cursors, clicks):
+            self.assertTrue(any(e == ("capture",) for e in ev[cursor:click]), "置き直した後・押す前に撮り直す")
+        self.assertEqual(rig.names().count("press_tab"), 1)
+
+    def test_the_before_tab_shot_is_used_only_when_the_shot_fails(self):
+        rig = _Rig(self)
+        real = rig.entry._capture_bgr
+        # 押す前の撮影だけ撮れない（押した後は撮れる）
+        rig.entry._capture_bgr = lambda: None if "click" not in rig.names() else real()
+        self.assertTrue(rig.entry._click_point((300, 400), "テスト", _shot(0), BOX))
+        self.assertEqual(rig.names().count("click"), 1)
+
+
+def _arrow_shot():
+    img = _shot(0)
+    img[150:250, 150:450] = 200
+    return img
 
 
 if __name__ == "__main__":
