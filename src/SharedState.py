@@ -134,10 +134,6 @@ get_hands_free, set_hands_free = _HANDS_FREE.get, _HANDS_FREE.set
 _SPEED_DETECT = _Setting(config.SPEED_DETECT_ENABLED)
 get_speed_detect, set_speed_detect = _SPEED_DETECT.get, _SPEED_DETECT.set
 
-# 続行リストの供給元（全窓共通）。"host" = ToN ListTool の主催リスト / "tnl" = tnlファイル / None = 未決定
-_LIST_SOURCE = _Setting(None)
-get_list_source, set_list_source = _LIST_SOURCE.get, _LIST_SOURCE.set
-
 # アイテム自動取得（全窓共通・既定 OFF）
 _ITEM_FETCH = _Setting(False, bool)
 get_item_fetch, set_item_fetch = _ITEM_FETCH.get, _ITEM_FETCH.set

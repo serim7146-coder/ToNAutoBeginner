@@ -387,7 +387,9 @@ class TestTheEntryFlow(unittest.TestCase):
         plush_after.__name__ = "_plush_after_entry"
         app._plush_after_entry = plush_after
         _Entry.made, _Thread.plush = [], []
-        for target, name, value in ((ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _Thread),
+        for target, name, value in ((WindowOperator, "maximize_window", lambda h: None),      # 実際の窓は触らない
+                                    (WindowOperator, "restore_placement", lambda h, p: True),
+                                    (ToNEntry, "ToNEntry", _Entry), (mainGUI.threading, "Thread", _Thread),
                                     (SaveLoad, "log_size", lambda p: 1234)):
             p = patch.object(target, name, value)
             p.start()

@@ -347,7 +347,6 @@ def setUpModule():
                        rounds=config.ROUND_STORE_PATH,
                        trust=FogEarlyRead.trust,
                        items=config.ITEMS,
-                       host_local=config.HOST_LOCAL_STATE_PATH,
                        vrchat_log_dir=config.VRCHAT_LOG_DIR)
     # 本物の item.json（依頼者が作成中）の中身にテストを左右させない。表が要るテストは差し替える
     config.ITEMS = {}
@@ -355,9 +354,6 @@ def setUpModule():
     config.DEBUG_LOG_PATH = root / "debug.log"
     config.ROUND_STORE_PATH = root / "rounds.sqlite"
     config.FOG_OBJECT_NAMES_PATH = root / "fog_object_names.json"
-    # 本物の ToN ListTool の host_local_state.bin（DPAPI で封じてある）を読まない。無いパスへ向け、
-    # 確かめるテストが一時フォルダのものへ差し替える
-    config.HOST_LOCAL_STATE_PATH = str(root / "no_host_local_state.bin")
     # 「待機列に入れるようになったら知らせる」は既定 ON なので、App を作るたびに待機列の見張りが VRChat のログの
     # フォルダを読みに行く。本物の VRChat のログを読まないよう、無いパスへ向ける
     config.VRCHAT_LOG_DIR = root / "no_vrchat_log_dir"
@@ -461,7 +457,6 @@ def tearDownModule():
     config.ROUND_STORE_PATH = _real_paths["rounds"]
     FogEarlyRead.trust = _real_paths["trust"]
     config.ITEMS = _real_paths["items"]
-    config.HOST_LOCAL_STATE_PATH = _real_paths["host_local"]
     config.VRCHAT_LOG_DIR = _real_paths["vrchat_log_dir"]
     AccessCheck.reset_for_tests()
     AccessCheck._ask_server = _real_paths["ask_server"]
@@ -716,112 +711,6 @@ def fog_early_read_terrors():
             entry(2027, "Byte Horde", ["Byte Horde"], ["Duke"]),
         ],
     })
-
-
-def wish_bits(ids):
-    raw = bytearray(40)
-    for tid in ids:
-        raw[tid // 8] |= 1 << (tid % 8)
-    return bytes(raw)
-
-
-def write_host_state_like_json(path, raw):
-    """以前の host_save.json.gz と同じ中身を、いまの SQLite 形式で作る。
-
-    旧形式を読むのをやめた（仕様書 AM）ので、旧形式で書いていたテストを
-    同じ意図のまま新形式で確かめるためのもの。読み方は以前の JSON 版と同じ:
-    0 以外の整数が ON。ON が1つも無いラウンドはビット列0で書く（リストは
-    持っている）。data が辞書でない人は wishes を書かない（持っていない）
-    """
-    tabs = []
-    for tab in (raw.get("tabs") or []) if isinstance(raw, dict) else []:
-        members = []
-        for section, key in ((0, "participants"), (1, "waiting")):
-            for member in tab.get(key) or []:
-                data = member.get("data")
-                rounds = None
-                if isinstance(data, dict):
-                    rounds = {}
-                    for round_key, slots in data.items():
-                        if not isinstance(slots, dict):
-                            continue
-                        ids = {int(k) for k, v in slots.items()
-                               if isinstance(v, int) and v != 0}
-                        rounds[round_key] = ids if ids else bytes(40)
-                members.append((section, member.get("vrc_name"), rounds))
-        tabs.append(members)
-    write_host_state(path, tabs)
-
-
-def fake_dpapi_unprotect(blob):
-    """MatchTNL._dpapi_unprotect の差し替え用。write_host_local_state が付けた DPAPI 風ヘッダ
-    （dwVersion 4 バイト + プロバイダ GUID 16 バイト）を外して、封じていない中身を返す"""
-    return blob[4 + len(MatchTNL._DPAPI_GUID):]
-
-
-def write_host_local_state(path, raw, *, magic=b"LTHS", version=1, seal=None):
-    """テスト用の host_local_state.bin を書く（ToN ListTool 2.21.3 以降の保存形式）。
-
-    raw は JSON になる辞書（{"tabs": [{"participants": [...], "waiting": [...]}, ...]}）。
-    中身は magic + 版 + DPAPI 風ヘッダ + gzip(json)。DPAPI 風ヘッダは dwVersion(4 バイト) + プロバイダ GUID で、
-    MatchTNL._unseal_local_state の GUID 探索が通る。暗号化はしない（seal で差し替えられる）ので、
-    読むテストは MatchTNL._dpapi_unprotect を fake_dpapi_unprotect に差し替えること（本物の DPAPI は呼ばない）"""
-    body = gzip.compress(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
-    if seal is not None:
-        body = seal(body)
-    blob = struct.pack("<I", 1) + MatchTNL._DPAPI_GUID + body
-    Path(path).write_bytes(magic + bytes([version]) + blob)
-
-
-def write_old_host_save(path, participants):
-    """ディスクに残っている古い host_save.json.gz（読まれないことを確かめる用）"""
-    members = [{"vrc_name": f"むかしのひと{n}",
-                "data": {"Classic/クラシック": {str(n + 50): 1}}}
-               for n in range(participants)]
-    with gzip.open(str(path), "wb") as f:
-        f.write(json.dumps({"version": 5, "tabs": [{"participants": members}]},
-                           ensure_ascii=False).encode("utf-8"))
-
-
-def write_host_state(path, tabs):
-    """ToN ListTool の新しい保存形式（SQLite）を作る。
-    tabs は [[(section, 名前, {ラウンド: {ID, ...}}), ...], ...]"""
-    Path(path).unlink(missing_ok=True)
-    con = sqlite3.connect(str(path))
-    try:
-        con.executescript("""
-            create table meta(key text primary key, value text);
-            create table tabs(tab_index integer primary key, name text,
-                              apply_nocontinue integer, nocontinue_targets text,
-                              nocontinue_metadata text);
-            create table participants(id integer primary key, tab_index integer,
-                                      section integer, position integer, vrc_name text,
-                                      original_name text, memo text, created_at text,
-                                      is_visible integer);
-            create table wishes(participant_id integer, round_name text, bits blob,
-                                primary key(participant_id, round_name));
-            create table wish_counts(tab_index integer, round_name text,
-                                     terror_id integer, count integer);
-            create table host_survived(tab_index integer, round_name text, terror_id integer);
-            create table force_skips(tab_index integer, round_name text, terror_id integer);
-        """)
-        con.execute("insert into meta values ('version', '6')")
-        pid = 0
-        for tab_index, members in enumerate(tabs):
-            con.execute("insert into tabs(tab_index, name) values (?, ?)",
-                        (tab_index, f"タブ {tab_index + 1}"))
-            for position, (section, name, rounds) in enumerate(members):
-                pid += 1
-                con.execute("insert into participants(id, tab_index, section, position,"
-                            " vrc_name, is_visible) values (?, ?, ?, ?, ?, 1)",
-                            (pid, tab_index, section, position, name))
-                for round_name, ids in (rounds or {}).items():
-                    bits = ids if isinstance(ids, (bytes, bytearray)) else wish_bits(ids)
-                    con.execute("insert into wishes values (?, ?, ?)",
-                                (pid, round_name, bits))
-        con.commit()
-    finally:
-        con.close()
 
 
 def _no_accept_wait(test):

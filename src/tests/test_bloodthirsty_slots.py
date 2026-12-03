@@ -72,14 +72,12 @@ class _Base(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         for p in (patch.object(ConnectDB, "register_round"),
                   patch.object(PlaySound, "play_sound")):
             self.addCleanup(p.stop)
             mock = p.start()
             if p.attribute == "play_sound":
                 self.play = mock
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.continue_round_reset)
 

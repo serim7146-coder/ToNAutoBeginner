@@ -27,11 +27,9 @@ class TestYakiimoFogSkipWaitsForTheRevealedLine(unittest.TestCase):
     def setUp(self):
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         FogEarlyRead.set_early_read_enabled(True)          # 霧看破のボタン
         self.addCleanup(FogEarlyRead.set_early_read_enabled, False)
         self.addCleanup(SharedState.continue_round_reset)
-        self.addCleanup(SharedState.set_list_source, None)
         for p in (patch.object(config, "TERRORS", fog_early_read_terrors()),
                   patch.object(Recorder, "on_continue_start")):
             p.start()

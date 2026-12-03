@@ -1080,13 +1080,11 @@ class TestSkipRoundsByType(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
 
     def tearDown(self):
         self._stats.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)

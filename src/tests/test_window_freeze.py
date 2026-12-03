@@ -165,8 +165,7 @@ class TestPerWindowSpeedDetect(unittest.TestCase):
 class _AppCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with patch.object(mainGUI.App, "_start_host_save_polling"):
-            cls.app = mainGUI.App()
+        cls.app = mainGUI.App()
         cls.app.withdraw()
 
     @classmethod

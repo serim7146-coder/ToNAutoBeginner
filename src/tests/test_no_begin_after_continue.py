@@ -28,11 +28,9 @@ class _Case(unittest.TestCase):
         SharedState.set_no_begin_after_continue(True)
         SharedState.set_hands_free(False)
         SharedState.set_item_begin_mode(False)
-        SharedState.set_list_source("host")
         self.addCleanup(SharedState.set_no_begin_after_continue, False)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.set_item_begin_mode, False)
-        self.addCleanup(SharedState.set_list_source, None)
         self.play = patch.object(PlaySound, "play_sound").start()
         self.front = patch.object(WindowOperator, "borrow_front", return_value=(True, None)).start()
         patch.object(ConnectDB, "register_round").start()
@@ -359,7 +357,9 @@ class TestTheSettingAndTheText(unittest.TestCase):
     def test_the_readme(self):
         readme = (Path(LogMonitor.__file__).parent.parent / "README.md").read_text(encoding="utf-8")
         self.assertIn("**続行の後は自動Beginしない**（デフォルト OFF）", readme)
-        self.assertIn("アイテムの自動取得は動きません", readme)
+        # 2026-11-20: 押さない回もアイテムを取りに行く（README の文を直した）
+        self.assertNotIn("アイテムの自動取得は動きません", readme)
+        self.assertIn("音だけ鳴らして店へ取りに行きます", readme)
 
 
 if __name__ == "__main__":

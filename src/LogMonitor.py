@@ -33,9 +33,6 @@ from ActionExecutor import ActionExecutor
 from State import WindowConfig, WindowState
 
 
-_UNSET = object()       # 「まだ計算していない」を None（対応づけできない）と分ける
-
-
 def format_terror_ids(ids: list[int]) -> str:
     """ログに出すテラーの名前（ツールの独自の番号 → 名前。名前が無ければ `#番号`）"""
     return ", ".join(TerrorIds.name(tid) for tid in ids)
@@ -65,6 +62,13 @@ ACCESS_NOTICES = {
     AccessCheck.NO_UID: "ログインの行が見つからないため、この窓は操作しません",
 }
 
+# ほかの人がいる（いるか分からない）インスタンスで自動自爆が動くときの警告（画面のログ・ポップアップ・debug.log で同じ文。
+# 画面のログは _log が頭に「[窓N] 」を付ける）
+OTHERS_WARNING = ("⚠ ほかの人がいます。自動自爆は、このツールの続行リストと続行表だけで判定します"
+                  "（ほかの人の続行希望は見ません）")
+OTHERS_UNKNOWN_WARNING = ("⚠ ほかの人がいるか分かりません。自動自爆は、このツールの続行リストと続行表だけで判定します"
+                          "（ほかの人の続行希望は見ません）")
+
 
 # ═══════════════════════════════════════════════
 #  ログ監視ワーカー
@@ -73,28 +77,27 @@ ACCESS_NOTICES = {
 # ═══════════════════════════════════════════════
 class LogMonitor:
     def __init__(self, cfg: WindowConfig, keepOn_set: dict | None, logger, window_idx: int = 0,
-                 host_wishes: dict | None = None,
-                 host_participants: set | None = None,
-                 host_tabs: dict | None = None,
                  on_round_settings_cleared=None,
                  lists: MatchTNL.SharedLists | None = None,
                  on_list_changed=None,
                  on_held_item_changed=None,
                  window_alive=None,
-                 on_instance_type=None):
+                 on_instance_type=None,
+                 on_others_warning=None,
+                 own_player_names=None):
         self.cfg = cfg
         # 続行リスト一式。全窓で共有する1つを持つ（mainGUI が中の dict を差し替える）。
-        # 渡されなければ、ほかの引数からこの窓だけのものを作る（監視だけで使うとき・テスト）。
-        # 参加者別の希望は、追従OFFのときは空（＝Sabotageは通常判定へ落ちる）。
-        # 参加者（host_participants）が None なら希望の持ち主を参加者と待機で区別しない
+        # 渡されなければ、keepOn_set からこの窓だけのものを作る（監視だけで使うとき・テスト）
         self.lists = lists if lists is not None else MatchTNL.SharedLists(
-            keepOn_set if keepOn_set is not None else {}, host_wishes,
-            host_participants, host_tabs)
-        self._tab_key = None        # 対応づけを計算したときの (版, 在室者)
-        self._tab_index = _UNSET    # 対応づいたタブ（_UNSET はまだ計算していない）
-        # 判定の行に付ける「何を根拠にしたか」。(ラウンドの連番, ラウンド名, テラー番号, 文字)。
-        # _list_plan が判定を作った時点のものを持つ（待っている間に主催リストが差し替わっても行が判定と合う）
-        self._last_basis: tuple | None = None
+            keepOn_set if keepOn_set is not None else {})
+        # ほかの人がいるインスタンスの警告をGUIへ伝える（窓ごとのスレッドから呼ぶ。引数は窓の番号と文。
+        # GUI 側が画面のスレッドへ渡してポップアップにする）。渡さなければログだけ
+        self._on_others_warning = on_others_warning
+        # このツールが見ている全窓のアカウントの表示名を返す関数（引数なし。mainGUI が渡す）。
+        # 同じインスタンスにいる自分の別の窓のアカウントは、警告の「ほかの人」に数えない。None なら数える
+        self._own_player_names = own_player_names
+        # 警告の印を「見る→立てる」の 1 回にする鍵（_on_killers が別のスレッドから呼ばれても二重に出さない）
+        self._others_warning_lock = threading.Lock()
         self.logger = logger
         self.window_idx = window_idx
         # インスタンスが変わってラウンド指定を解除したことをGUIへ伝える。
@@ -149,38 +152,6 @@ class LogMonitor:
     @keepOn_set.setter
     def keepOn_set(self, value: dict):
         self.lists.keep_on = value
-
-    @property
-    def host_wishes(self) -> dict:
-        return self.lists.wishes
-
-    @host_wishes.setter
-    def host_wishes(self, value: dict):
-        self.lists.wishes = value
-
-    @property
-    def host_participants(self):
-        return self.lists.participants
-
-    @host_participants.setter
-    def host_participants(self, value):
-        self.lists.participants = value
-
-    @property
-    def host_tabs(self) -> dict:
-        return self.lists.tabs
-
-    @host_tabs.setter
-    def host_tabs(self, value: dict):
-        self.lists.tabs = value
-
-    @property
-    def host_self(self):
-        return self.lists.host_self
-
-    @host_self.setter
-    def host_self(self, value):
-        self.lists.host_self = value
 
     def _on_continue_freeze(self, started: bool):
         """この窓の続行フリーズを張った（続行ラウンドの始まり）・外した（終わり）。
@@ -1125,104 +1096,6 @@ class LogMonitor:
             st.players.discard(event.user_id)
             st.player_names.pop(event.user_id, None)
 
-    def _present_names(self) -> set:
-        """このインスタンスにいる人の表示名（自分を含む）"""
-        st = self.st
-        names = {st.player_names[uid] for uid in st.players if uid in st.player_names}
-        if st.local_player_name:
-            names.add(st.local_player_name)
-        return names
-
-    def _judges_by_names(self) -> bool:
-        """この窓は、在室者の名前で続行リストを組む種類か（焼き芋・干し芋・private 相当）。
-        ToN ListTool のタブは番号に中身が固定されず、別のインスタンスのタブへ対応づけてしまうことがあった
-        （2/19 人の重なりのタブで判定して、続行すべきテラーで自爆した）。この種類の窓はタブを使わず、
-        在室者の名前で全員ぶんの希望（待機を含む）から引く（依頼者 2026-11-19）"""
-        return self.st.instance_type in (*GroupRound.GROUP_INSTANCES, *config.JUDGE_LIKE_INSTANCES)
-
-    def _window_tab(self) -> dict | None:
-        """この窓に対応するタブのデータ。対応づけできなければ None。
-        焼き芋・干し芋・private 相当の窓（_judges_by_names）は、これを呼ばない（名前で引く）。
-
-        ToN ListTool の複窓対応では、窓ごとに別のタブへ参加者が振り分けられ、
-        タブごとに続行リストの中身が違う。対応はどこにも記録されていないので、
-        その窓にいる人の名前と、タブの参加者の名前の重なりで決める。
-        在室者か主催リストが変わったときだけ計算し直す（毎ラウンド全タブを
-        走査しない）
-        """
-        st = self.st
-        host_tabs = self.host_tabs or {}        # 1回だけ読む（途中で差し替わっても版と中身が揃う）
-        tabs = host_tabs.get("tabs") or {}
-        if not tabs or SharedState.get_list_source() != "host":
-            return None
-        if not st.players_known:
-            return None
-        present = self._present_names()
-        # ソロの窓（自分しかいない）は、参加者0人のタブと区別できない
-        if not (present - {st.local_player_name}):
-            return None
-        key = (host_tabs.get("version"), frozenset(present))
-        if key != self._tab_key:
-            self._tab_key = key
-            index = MatchTNL.tab_for_window(tabs, present)
-            if index != self._tab_index:
-                self._tab_index = index
-                if index is None:
-                    self._log("[主催リスト] ListTool のどのタブがどのインスタンスか特定できません"
-                              f" → この窓の{len(present)}人の希望で判定します")
-                    self._debug("[主催リスト] タブの対応づけに失敗: "
-                                + MatchTNL.tab_match_detail(tabs, present))
-                else:
-                    hit = len(present & set(tabs[index].get("participants") or ()))
-                    self._log(f"[主催リスト] タブ{index + 1} に対応"
-                              f"（一致 {hit}/{len(present)}人）")
-        if self._tab_index is None or self._tab_index is _UNSET:
-            return None
-        return tabs.get(self._tab_index)
-
-    def _wishes_by_names(self, host_wishes: dict, include_host: bool) -> tuple:
-        """名前で組む窓の、参加者別の希望。(希望, 不在のまま足した主催者の名前 or None)。
-
-        在室者（自分を含む）を表示名で全員ぶんの希望（待機を含む）から引く。主催者自身のリストは、
-        主催者がその場にいなくても、自分以外の人がいるときは足す（ソロの窓は足さない）。
-        いる主催者は在室者として入っているので二重にならない。呼び出しごとに今の dict から作る
-        （主催リストは 3 秒ごとに差し替わる）"""
-        wishes = {name: host_wishes[name] for name in self._present_names() if name in host_wishes}
-        added = None
-        host = self.host_self
-        if include_host and host and host in host_wishes and self._other_players() and host not in wishes:
-            wishes.setdefault(host, host_wishes[host])
-            added = host
-        return wishes, added
-
-    def _effective_wishes(self, include_host: bool = True) -> dict | None:
-        """この窓の判定に使う、参加者別の希望。絞り込めなければ None。
-
-        周回の参加者の希望は全窓で共有しているので、そのまま使うと焼き芋の窓の
-        参加者の希望でソロの窓まで判定してしまう。この窓のインスタンスにいる人
-        （自分のアカウントを含む）の希望だけにする。
-
-        焼き芋・干し芋・private 相当の窓は、タブを使わず在室者の名前で引く（_judges_by_names）。
-        include_host=False なら、不在の主催者のリストを足さない（_wishes_missing 用）。
-
-        None（＝従来どおり共有の続行リスト）になるのは、tnl のとき・参加者別の
-        希望が無いとき・誰がいるか分からないとき（起動時に復元できなかった）。
-        """
-        host_wishes = self.host_wishes
-        if SharedState.get_list_source() != "host" or not host_wishes:
-            return None
-        if not self.st.players_known:
-            return None
-        if self._judges_by_names():
-            return self._wishes_by_names(host_wishes, include_host)[0]
-        present = self._present_names()
-        tab = self._window_tab()
-        # 対応づいた窓は、そのタブの人の希望だけを見る（別のタブは別の窓の周回）
-        source = tab["wishes"] if tab is not None else host_wishes
-        # 中身が空でもリストを持っている人は残す（全部 OFF＝全部自爆）
-        return {name: wish for name, wish in source.items()
-                if name in present}
-
     def _continue_table(self):
         """この窓が重ねる続行表（GL）。窓ごとに選んだ 2 つのプリセット（「なし」の種類は空）に、
         今持っているアイテムの決まり（GM）を種類ごとに重ねたもの"""
@@ -1230,8 +1103,7 @@ class LogMonitor:
 
     def _keep_on(self) -> dict:
         """この窓の続行リスト。続行表（GH）を重ねたもの（その窓の 2 つのプリセット）。
-        干し芋・焼き芋（グループのインスタンス）には重ねない。「リストが無いので止める」の判定は
-        重ねる前のリスト（_keep_on_base / _effective_wishes）で見る"""
+        干し芋・焼き芋（グループのインスタンス）には重ねない"""
         base = self._keep_on_base()
         if self.st.instance_type in GroupRound.GROUP_INSTANCES:
             return base
@@ -1239,32 +1111,7 @@ class LogMonitor:
 
     def _keep_on_base(self) -> dict:
         """この窓の続行リスト（続行表を重ねる前）"""
-        # 名前で組む窓（_judges_by_names）はタブを見ない
-        tab = None if self._judges_by_names() else self._window_tab()
-        if tab is not None:
-            # そのタブの参加者の希望だけ（主催者自身のぶんは読み込み側で足してある）
-            return tab["keepOn"]
-        wishes = self._effective_wishes()
-        if wishes is None:
-            return self.keepOn_set
-        merged: dict = {}
-        for wish in wishes.values():
-            for round_key, ids in wish.items():
-                merged.setdefault(round_key, set()).update(ids)
-        return merged
-
-    def _report_unmatched_players(self):
-        """希望が見つからない入室者を1回だけ知らせる（表示名の食い違いに気づけるように）"""
-        st = self.st
-        if self._effective_wishes() is None:
-            return
-        others = {st.player_names[uid] for uid in self._other_players()
-                  if uid in st.player_names}
-        missing = sorted(name for name in others - st.unmatched_logged
-                         if name not in self.host_wishes)
-        if missing:
-            st.unmatched_logged.update(missing)
-            self._log(f"[主催リスト] 希望が見つからない入室者: {', '.join(missing)}")
+        return self.keepOn_set
 
     def _player_count(self) -> int | None:
         """今のインスタンスの人数（自分を含む）。入退室を信用できないとき（起動時に復元できなかった窓）は None。
@@ -1339,11 +1186,11 @@ class LogMonitor:
                     self._check_window_alive()
                     AccessCheck.recheck_async(self.st.local_user_id)       # 1 時間に 1 回（中で絞る）
                     try:
-                        self._check_group_list_state()
+                        self._check_others_warning()
                     except Exception as e:
                         DebugLog.exception("LogMonitor._run")
                         # 通知に失敗してもログ監視は続ける（通知は補助的なもの）
-                        self._log(f"主催リストの確認に失敗: {e}")
+                        self._log(f"ほかの人の確認に失敗: {e}")
                     if self._stop_event.wait(config.LOG_POLL_INTERVAL):
                         break
         except Exception as e:
@@ -1753,7 +1600,7 @@ class LogMonitor:
 
     def _group_rule_decision(self, killers_round_type: str, ids=None) -> str:
         st = self.st
-        group_wishes = self._group_wishes()         # 1 回だけ読む（途中で主催リストが差し替わっても揃う）
+        group_wishes = self._group_wishes()         # 1 回だけ読む
         return GroupRound.decide(
             st.instance_type,
             st.round_type,
@@ -1841,118 +1688,57 @@ class LogMonitor:
                 if GroupRound.is_first_time_only_moon(self.st.instance_type, self.st.round_type)
                 else "全続行")
 
-    def _needs_host_list(self) -> bool:
-        """主催リストが無いと判定してはいけない状態か。
-
-        ソロなら自分の tnl で判定してよい。他の人がいるのに自分の tnl で
-        裁くと、他人の周回を自分のリストで自爆させる。自動自爆OFFなら
-        自爆しないので要らない。操作しないインスタンス（public など）は
-        判定そのものをしないので、ここでも求めない。
-        """
-        if self.st.instance_type not in (*config.JUDGE_LIKE_INSTANCES,
-                                         *GroupRound.GROUP_INSTANCES):
-            return False
-        return self.cfg.do_skip and self._others_present()
-
-    def _host_list_missing(self) -> bool:
-        return (self._needs_host_list()
-                and SharedState.get_list_source() != "host")
-
-    def _wishes_missing(self) -> bool:
-        """主催リストはあるが、この窓にいる誰もリストを持っていないか。
-
-        リストが空（全部 OFF）の人がいれば「続行したいものが無い」と分かって
-        いるので止めない（全部自爆する）。誰もリストを持っていないときは、
-        続行が無いのか分からないので止める。
-        判定には、いない主催者のリストも足す（_effective_wishes）が、ここでは数えない。
-        在室者の誰もリストを持っていない窓を、主催者のリストだけで動かさない（止める安全は従来どおり）。
-        """
-        if self.st.instance_type not in (*config.JUDGE_LIKE_INSTANCES,
-                                         *GroupRound.GROUP_INSTANCES):
-            return False
-        if not self.cfg.do_skip:
-            return False
-        wishes = self._effective_wishes(include_host=False)
-        return wishes is not None and not wishes
-
     def _group_wishes(self) -> dict:
-        """Sabotage の参加者別判定に使う希望。
+        """Sabotage の参加者別判定（GroupRound._decide_sabotage）に渡す希望。自分（この窓のアカウントの表示名）の
+        ツールの続行リストだけ（依頼者 2026-11-24。ほかの人の続行希望は見ない）。続行表は重ねない——private 系は
+        _plan_by_lists（デフォ続行）・_without_disabled_sabotage（続行無効）が先に見る。干し芋・焼き芋は表を使わない。
+        自分の表示名が分からない（ログインの行を読めていない）ときは空（→ NORMAL → _list_plan の Star−Murder）"""
+        name = self.st.local_player_name
+        return {name: self.keepOn_set} if name else {}
 
-        在室者の希望と、自分以外の人がいるときは主催者のリスト（いなくても）。タブは使わない
-        （_effective_wishes）。
+    def _others_for_warning(self) -> set:
+        """警告の「ほかの人」（usr_ID）。_other_players() から、このツールが見ている自分の別の窓のアカウントを除く。
+        除くのは表示名を読めている人だけ（名前が分からない人は「ほかの人」のまま）"""
+        others = self._other_players()
+        if not others or self._own_player_names is None:
+            return others
+        try:
+            mine = [name for name in self._own_player_names() if name]
+        except Exception:
+            DebugLog.exception("LogMonitor._others_for_warning")
+            return others
+        if not mine:
+            return others
+        names = self.st.player_names
+        return {uid for uid in others
+                if not any(self._same_player_name(names.get(uid, ""), name) for name in mine)}
 
-        誰がいるか分からないときは、参加者（＋自分）の希望だけにする（従来どおり）。
-        host_wishes には待機（その場にいない人）も入っているので、そのまま使うと
-        いない人の希望で続行になる。
-        """
-        wishes = self._effective_wishes()
-        if wishes is not None:
-            return wishes
-        host_wishes, participants = self.host_wishes, self.host_participants
-        if participants is None:
-            return host_wishes
-        return {name: wish for name, wish in host_wishes.items()
-                if name in participants}
-
-    def _shared_list_empty(self) -> bool:
-        """誰がいるか分からず、共有リストも空か。
-
-        ToN ListTool が全員を待機へ移した瞬間は共有リスト（参加者だけ）が空に
-        なる。人数を復元できなかった窓がそれで判定すると、全ラウンド自爆する。
-        tnl のときは従来どおり（空の tnl で判定するのは利用者の選択）。
-        """
-        if self.st.instance_type not in (*config.JUDGE_LIKE_INSTANCES,
-                                         *GroupRound.GROUP_INSTANCES):
-            return False
-        if not self.cfg.do_skip or SharedState.get_list_source() != "host":
-            return False
-        # 人ごとの希望はあるのに共有リストだけが空＝全員が待機へ移された。
-        # 人ごとの希望も無いなら従来どおり（周回が無ければ GUI 側で tnl へ倒れる）
-        return (self._effective_wishes() is None and bool(self.host_wishes)
-                and not self.keepOn_set)
-
-    def _list_block_reason(self) -> str:
-        """判定してはいけない理由（"host" / "wishes"）。無ければ空文字"""
-        if self._host_list_missing():
-            return "host"
-        if self._wishes_missing() or self._shared_list_empty():
-            return "wishes"
-        return ""
-
-    def _check_group_list_state(self):
-        """
-        主催リストの喪失/復帰を拾う。`_on_killers()` と同じ条件で見る。
-        """
-        reason = self._list_block_reason()
-        if reason:
-            self._notify_group_list_lost(reason)
-        else:
-            self._notify_group_list_back()
-
-    def _notify_group_list_lost(self, reason: str = "host"):
-        """状態が変わったときだけ1回。ラウンドごとに鳴らさない"""
+    def _others_warning_text(self) -> str:
+        """警告を出す状態なら文、出さないなら空文字"""
         st = self.st
-        if st.list_lost_notified:
-            return
-        st.list_lost_notified = True
-        st.list_lost_reason = reason
-        if reason == "wishes":
-            self._log("⚠ この窓にいる人の続行リストがありません → この窓の自爆を停止します")
-        else:
-            self._log("⚠ 主催リストが取れません → この窓の自爆を停止します")
-        if not self._hands_free():
-            PlaySound.play_sound(self.cfg.voice_list_lost, kind="list_lost")
+        if not self.cfg.do_skip or self._window_gone or not st.in_ton_world:
+            return ""
+        if st.instance_type not in (*config.JUDGE_LIKE_INSTANCES, *GroupRound.GROUP_INSTANCES):
+            return ""
+        if not st.players_known:
+            return OTHERS_UNKNOWN_WARNING
+        return OTHERS_WARNING if self._others_for_warning() else ""
 
-    def _notify_group_list_back(self):
+    def _check_others_warning(self):
+        """ほかの人がいる（いるか分からない）判定するインスタンスで、自動自爆 ON なら、そのインスタンスで 1 回だけ警告する。
+        止めない。0.3 秒ごとの見回りと、_on_killers の判定の前から呼ぶ"""
         st = self.st
-        if not st.list_lost_notified:
-            return
-        st.list_lost_notified = False
-        if st.list_lost_reason == "wishes":
-            self._log("続行リストが見つかりました → 自爆を再開します")
-        else:
-            self._log("主催リストが戻りました → 自爆を再開します")
-        st.list_lost_reason = ""
+        with self._others_warning_lock:
+            key = (st.instance_seq, st.instance_id)
+            if st.others_warned_key == key:
+                return
+            text = self._others_warning_text()
+            if not text:
+                return
+            st.others_warned_key = key
+        self._log(text)
+        if self._on_others_warning is not None:
+            self._on_others_warning(self.window_idx, text)
 
     def _self_inserts_table_disabled(self) -> bool:
         """この窓の続行無効のプリセットに Self Inserts (Bloodthirsty) があるか（あれば必ず続行をやめ、普通のリストの判定にする）。
@@ -2324,6 +2110,10 @@ class LogMonitor:
 
         # 参加していないラウンドはアイテムを失わない（所持の追跡も変えない）
         if not not_joined:
+            if (st.round_type in config.ITEM_SWAP_ROUNDS and st.held_item_id
+                    and st.held_item_id not in st.brought_item_ids):
+                # 差し替えで持ち込んだアイテム（このラウンドで必ずロストする）。終わった後は元のアイテムを取りに行く
+                st.brought_item_ids = st.brought_item_ids + [st.held_item_id]
             if st.sabotage_murder_this_round:
                 self._mark_item_lost("Sabotageマーダー開始: アイテムロスト")
             elif self._round_start_loses_item():
@@ -2605,15 +2395,35 @@ class LogMonitor:
         """「opted in」（リスポーンの約 3 秒後。参加に戻る）。リスポーンでアイテムが外れていて、ラウンドの外で
         来たら、今のアイテムロストの案内（前面化・音声・全窓フリーズ。解除は装備）をここで出す。
         ラウンドが始まってから来たら何もしない（RoundOver の今の経路で案内する）。参加していないラウンドは
-        取り消さない（依頼者 2026-11-19）"""
+        取り消さない（依頼者 2026-11-19）。ツールが Begin を押さない回で自動取得できる窓は、案内せず
+        取りに行く（2026-11-20。fetch_after_lobby_respawn）"""
         st = self.st
         if not st.respawn_item_pending or st.in_round:
             return
         st.respawn_item_pending = False
-        if st.item_id or self._hands_free() or self._action.item_fetch_target():
-            return      # 先に装備した・放置モード・自動取得の窓（Begin の後に取りに行く）は案内しない
+        if st.item_id or self._hands_free():
+            return      # 先に装備した・放置モードは案内しない
+        begin_target = self._action.item_fetch_target()
+        if begin_target and not self._begin_skipped():
+            return      # 自動取得の窓（Begin の後に取りに行く）は案内しない
         if st.waiting_for_equip and st.equip_freeze_held:
             return      # もう案内している（RoundOver・Verified Round End の経路が先に来た）
+        if self._action.item_fetch_target("spawn"):
+            # ツールが Begin を押さない回（2026-11-20）: 案内せず、後ろへ下がって正面を向いてから店へ取りに行く。
+            # 向けない・条件が変わったときだけ、下の今の案内を出す（_give_respawn_item_notice）
+            st.item_lost_announced = False      # 取りに行くときの音を鳴らす（同じラウンドの番号で前に鳴っていても）
+            st.waiting_for_equip = True
+            self._log("リスポーンでアイテムが外れました → 取りに行きます")
+            self._start_daemon(self._action.fetch_after_lobby_respawn, st.round_seq,
+                               self._give_respawn_item_notice)
+            return
+        if begin_target:
+            return      # Begin を押さない回に当たったが、spawn の道が使えない窓は今までどおり案内しない
+        self._give_respawn_item_notice()
+
+    def _give_respawn_item_notice(self):
+        """リスポーンでアイテムが外れたことの案内（前面化・音声・全窓フリーズ。解除は装備）"""
+        st = self.st
         st.respawn_notice_seq = st.round_seq
         st.item_lost_announced = False      # 同じラウンドの番号で前に鳴っていても鳴らす
         st.waiting_for_equip = True
@@ -2624,6 +2434,13 @@ class LogMonitor:
         """8 Pages のページ取得"""
         st = self.st
         if self._page_loses_held_item(st.round_type, st.held_item_id):
+            # 開始時にロスト扱いにした後でロビーで装備し直したアイテムも、ここでなくなる。
+            # ロストの案内の記録（item_id）も合わせてロスト扱いにする（依頼者 2026-11-20。
+            # 表示だけ「なし」になり、ラウンド終了の案内が出なかった）。
+            # 装備し直していない（item_id が 0）ときは開始時のロストのままなので、何も足さない。
+            # _mark_item_lost は所持の記録から last_lost_item_id を決めるので、先に呼ぶ
+            if st.item_id:
+                self._mark_item_lost(f"{st.round_type}: ページ取得でアイテムロスト")
             self._lose_held_item(HELD_LOST_PAGE)
 
     def _on_round_over(self, event):
@@ -2692,6 +2509,11 @@ class LogMonitor:
             st.respawn_item_pending = False
             if notice_given:
                 self._log("RoundOver（リスポーンで外れたアイテムは案内済み・装備待ち）")
+            elif self._action.item_fetch_target("spawn"):
+                # ツールが Begin を押さない回の自動取得（2026-11-20）: 案内せず、Begin 前の移動を始める頃に
+                # リスポーン位置から店へ取りに行く
+                self._log("RoundOver 【⚠ アイテムロスト → 取りに行きます】")
+                self._start_daemon(self._action.fetch_after_round_without_begin, st.round_seq)
             else:
                 self._action._attend_to_item_loss()
                 self._log("RoundOver 【⚠ アイテムロスト → 全窓フリーズ（装備かラウンド開始で解除）】")
@@ -2718,10 +2540,31 @@ class LogMonitor:
         elif self._begin_skipped():
             self._log("続行ラウンドの後 → Begin は押しません（設定「続行の後は自動Beginしない」）")
 
+    def _remember_origin_item(self):
+        """8 Pages・Punished の後に取りに行く「元のアイテム」を覚える（Verified Round End の行で）。
+        差し替えのないラウンドで持っていたアイテム。持っていなければ、取りに行く予定だったアイテム
+        （ただし、差し替えで持ち込んだものは元ではない）。8 Pages・Punished の回では変えない。
+        元が決まったら、持ち込んだアイテムの記録は空にする"""
+        st = self.st
+        if st.round_type in config.ITEM_SWAP_ROUNDS:
+            return
+        origin = 0
+        if st.item_id and st.held_item_id:
+            origin = st.held_item_id
+        elif (not st.item_id and st.last_lost_item_id
+              and st.last_lost_item_id not in st.brought_item_ids):
+            origin = st.last_lost_item_id
+        if not origin:
+            return
+        st.origin_item_id = origin
+        st.brought_item_ids = []
+        self._debug(f"[状態] 元のアイテム: {ItemCatalog.label(origin, config.ITEMS)}")
+
     def _on_verified_end(self, event):
         """Verified Round End（Begin を押せる）"""
         st = self.st
         self._verified.on_round_end_verified(st.log_now)
+        self._remember_origin_item()
         # 選出者のクリアはここ。ROUND_START でやると、同じ秒に先に積まれた
         # Sus player を消してしまう（ログ上は Sus player の方が前に来る）
         st.sus_players = []
@@ -2758,15 +2601,21 @@ class LogMonitor:
                     self._log("ラウンド終了 【⚠ アイテムロスト → 全窓フリーズ中】")
                 else:
                     st.waiting_for_equip = True
-                    self._log("ラウンド終了 【⚠ アイテムロスト → Begin が通ったら"
-                              + ("取りに行く】" if self._action.item_fetch_target() else "フリーズ】"))
+                    if self._action.item_fetch_target("spawn"):
+                        self._log("ラウンド終了 【⚠ アイテムロスト → 店へ取りに行きます（Begin は押しません）】")
+                    else:
+                        self._log("ラウンド終了 【⚠ アイテムロスト → Begin が通ったら"
+                                  + ("取りに行く】" if self._action.item_fetch_target() else "フリーズ】"))
             elif not st.item_id:
                 if not self.cfg.auto_begin and not st.waiting_for_equip:
                     self._log("ラウンド終了 【⚠ アイテム未回収 → RoundOver時に通知予定】")
                 else:
                     st.waiting_for_equip = True
-                    self._log("ラウンド終了 【⚠ アイテム未回収 → Begin が通ったら"
-                              + ("取りに行く】" if self._action.item_fetch_target() else "フリーズ】"))
+                    if self._action.item_fetch_target("spawn"):
+                        self._log("ラウンド終了 【⚠ アイテム未回収 → 店へ取りに行きます（Begin は押しません）】")
+                    else:
+                        self._log("ラウンド終了 【⚠ アイテム未回収 → Begin が通ったら"
+                                  + ("取りに行く】" if self._action.item_fetch_target() else "フリーズ】"))
             else:
                 self._log("ラウンド終了")
         else:
@@ -2865,6 +2714,9 @@ class LogMonitor:
         # インスタンスを移動するとアイテムは消える（依頼者）
         self._lose_held_item(HELD_LOST_INSTANCE)
         st.last_lost_item_id = 0                # 前のインスタンスでロストした分は取りに行かない
+        st.origin_item_id = 0                   # 元のアイテムも前のインスタンスのもの
+        st.brought_item_ids = []
+        st.origin_equip_pressed = 0
         # 移った先ではラウンド開始がすぐ来るとは限らない。ラウンドの途中だったなら終わったものとして片づけ、
         # 全窓を止め続けない（続行・突入・速度検知・装備待ちのフリーズを外す。Begin を押す窓の装備待ちも）
         self._abandon_round("インスタンス移動")
@@ -2888,7 +2740,6 @@ class LogMonitor:
         # 入室した瞬間からの入退室はすべて見えるので、ここからは信用できる
         st.players = set()
         st.player_names = {}
-        st.unmatched_logged = set()
         st.players_known = True
         st.instance_seq += 1
         # 自爆設定の持ち越しは危ない。インスタンスが変わったら毎回外す
@@ -2935,6 +2786,17 @@ class LogMonitor:
         self._track_randomizer_item_change(event)
         st.equip_seen_id = event.item_id        # アイテム自動取得が Equip の結果を待つ
         st.equip_seen_seq += 1
+        if (event.item_id and st.origin_equip_pressed
+                and event.item_id != st.origin_equip_pressed):
+            # ツールが元のアイテムのために Equip を押したのに、別のアイテムが装備された（店が最後に選んだアイテムを
+            # 開いた）。取りに行く側（ItemFetch.Fetcher.equip）が違う番号を見て止める。装備待ちは続け、
+            # ロストの記録（st.item_id・last_lost_item_id）は変えない
+            self._hold_item(event.item_id)
+            self._debug(f"[状態] 元のアイテム（{st.origin_equip_pressed}）の Equip で "
+                        f"{ItemCatalog.label(event.item_id, config.ITEMS)} が装備されました")
+            return
+        if event.item_id and event.item_id == st.origin_item_id:
+            st.brought_item_ids = []            # 元のアイテムを持ち直した。持ち込んだ記録は要らない
         if event.item_id:
             st.last_lost_item_id = 0            # 装備した（利用者が別のアイテムを装備しても）→ もう取りに行かない
         st.item_id = event.item_id
@@ -2969,6 +2831,10 @@ class LogMonitor:
             # （依頼者 2026-11-19）
             st.waiting_for_equip = False
             self._start_daemon(self._release_equip_freeze_after_equip)
+        elif (not self._auto_begin_active() or self._begin_skipped()) and st.waiting_for_equip:
+            # ツールが Begin を押さない窓で、まだフリーズを張っていない間（RoundOver の後の取りに行く待ち・歩いている途中）に
+            # 装備した。装備待ちを残すと、取りに行く側が「装備済み」と見られず、ロストの案内が出てしまう（2026-11-21 11:38 ほか）
+            st.waiting_for_equip = False
 
     def _on_lived(self, event):
         """生存"""
@@ -2995,8 +2861,7 @@ class LogMonitor:
 
     def _remove_survived_from_list(self):
         """生存したので、ツールの続行リストから、このラウンドの種類の、判定に使ったテラーを外す（GN）。
-        主催リストを使っている間も、干し芋・焼き芋でも、ツールの中の続行リストからは外す（判定に使う下の
-        リストは主催リストや GroupRound のまま。GUI 側 _apply_own_list が差し替えない）。テラーが
+        干し芋・焼き芋でも、ツールの中の続行リストから外す。テラーが
         分からないときは外さない。続行無効・デフォ続行（重ねる表）は触らない。外したら GUI へ伝える
         （全窓へ反映・保存・件数は画面のスレッドで）"""
         st = self.st
@@ -3135,14 +3000,8 @@ class LogMonitor:
                 return
             # 焼き芋の霧の自爆を公開の行まで待っていた（_defer_yakiimo_fog_skip）。ここで判定を通し直して自爆する
 
-        # 他の人がいるのに主催リストが取れない窓、この窓にいる誰の希望も
-        # 無い窓はここで止める。
-        reason = self._list_block_reason()
-        if reason:
-            self._notify_group_list_lost(reason)
-            return
-        self._notify_group_list_back()
-        self._report_unmatched_players()
+        # ほかの人がいる窓は、判定の前に 1 回だけ警告する（止めない）
+        self._check_others_warning()
 
         # 置き換えで結論が変わるときだけ待つ（自爆指定の有無に関係なく）。
         # 放置モードは待たずに即自爆する。ただし Glorbo の合図を待つ間は自爆しない
@@ -3203,7 +3062,7 @@ class LogMonitor:
             if not self._default_continue_hits(ids):
                 return ("round_skip",)
             if st.round_type == "Sabotage":
-                # 主催の希望（_decide_sabotage）もリストの「Sabotage」の枠も、デフォ続行の Sabotage star の枠を見ない。
+                # Sabotage の参加者別判定（_decide_sabotage）もリストの「Sabotage」の枠も、デフォ続行の Sabotage star の枠を見ない。
                 # 表で続行と決めたので、そのまま続行にする
                 return ("list", True, False)
         return self._plan_by_lists(round_type, ids, bloodthirsty, is_judge)
@@ -3242,53 +3101,10 @@ class LogMonitor:
         return (st.instance_type in config.JUDGE_LIKE_INSTANCES
                 and RoundDecision.selectable_round_name(st.round_type) in self.cfg.continue_rounds)
 
-    def _basis_label(self, ids) -> str:
-        """判定の行に付ける、続行リストの根拠（名前で組む窓・主催リストのときだけ。ほかは空文字）。
-
-        `（在室19人・リストあり17人・続行希望: A、B）`。続行を希望した人（そのラウンドの枠に、判定したテラーを
-        入れている人）の名前だけを出す。希望した人がいなければ人数だけ。在室者のうち希望していない人の名前は
-        出さない（依頼者 2026-11-19）。いない主催者のリストを足したときは `・主催者を足す`、主催者が希望者なら
-        名前の後に `（主催者）`。誰がいるか分からず共有リストで判定したときは `（共有リスト）`"""
-        st = self.st
-        if not self._judges_by_names() or SharedState.get_list_source() != "host":
-            return ""
-        host_wishes = self.host_wishes
-        if not host_wishes or not st.players_known:
-            return "（共有リスト）"
-        present = self._present_names()
-        wishes, added = self._wishes_by_names(host_wishes, True)
-        if st.round_type == "Sabotage" and st.instance_type in config.JUDGE_LIKE_INSTANCES:
-            # _list_plan と同じ: Murder の枠にもあるテラーは続行しない
-            key = GroupRound.SABOTAGE_STAR_KEY
-            murder = set().union(*(wish.get(GroupRound.SABOTAGE_MURDER_KEY, ()) for wish in wishes.values()))
-            judged = set(ids) - murder
-        else:
-            key = ContinueList.round_keys(st.round_type)[0]
-            judged = set(ids)
-        host = self.host_self
-        wishers = sorted(name for name, wish in wishes.items() if judged & set(wish.get(key, ())))
-        parts = [f"在室{len(present)}人", f"リストあり{sum(1 for name in present if name in host_wishes)}人"]
-        if wishers:
-            parts.append("続行希望: " + "、".join(name + ("（主催者）" if name == host else "")
-                                                   for name in wishers))
-        if added:
-            parts.append("主催者を足す")
-        return "（" + "・".join(parts) + "）"
-
-    def _basis_for_log(self, ids) -> str:
-        """判定の行用。_list_plan が同じラウンド・同じテラーで作った根拠があればそれ、無ければ今の主催リストから"""
-        st = self.st
-        last = self._last_basis
-        if last is not None and last[:3] == (st.round_seq, st.round_type, tuple(ids)):
-            return last[3]
-        return self._basis_label(ids)
-
     def _list_plan(self, ids, bloodthirsty) -> tuple:
         """続行リストでの判定"""
         st = self.st
         keep_on = self._keep_on()
-        # 判定の行に出す根拠は、リストを組んだ今のうちに控える
-        self._last_basis = (st.round_seq, st.round_type, tuple(ids), self._basis_label(ids))
         round_type = st.round_type
         if round_type == "Sabotage" and st.instance_type in config.JUDGE_LIKE_INSTANCES:
             # private 系の Sabotage は 1 つのラウンド。リストには「Sabotage」の枠が無く、Sabotage star と
@@ -3438,8 +3254,7 @@ class LogMonitor:
             all_ids = st.terror_ids
             self._log(f"判定: {format_terror_ids(all_ids)} / {round_type} "
                       f"{self._list_tag(is_continue, open_special_target)}"
-                      + (NOT_JOINED_NOTE if is_continue else NOT_JOINED_SKIP_NOTE)
-                      + self._basis_for_log(all_ids))
+                      + (NOT_JOINED_NOTE if is_continue else NOT_JOINED_SKIP_NOTE))
 
     def _run_plan(self, round_type: str, plan: tuple):
         """決まった手順（plan）を実行する"""
@@ -3575,7 +3390,7 @@ class LogMonitor:
             if not self._hands_free():          # 放置中は録らない
                 Recorder.on_continue_start(self.window_idx)
             self._log("⏸ 続行ラウンド中 → ほかの窓のフリーズ開始")
-        if not st.glorbo_afk and st.instance_type != config.INSTANCE_ACHIEVEMENT:   # 実績・アイテム集会は移動しない（GT）
+        if not st.glorbo_afk:
             if st.died_this_round:
                 # 死亡・リスポーンの後は動かない（依頼者 2026-11-19）。猫で生き返った後は died_this_round が戻るので回す
                 self._log(NO_AFK_LOOP_AFTER_DEATH)
@@ -3587,7 +3402,7 @@ class LogMonitor:
     # ── 通常判定（続行リスト照合） ──────────────
     def _decide_with_keep_on_set(self, round_type: str, plan: tuple | None = None):
         st = self.st
-        is_private = st.instance_type in config.PRIVATE_LIKE_INSTANCES      # 実操作（3クラの AFK 解除）を許す種類
+        is_afk_move = st.instance_type in config.AFK_MOVE_INSTANCES         # 3クラの AFK 解除（歩き）を許す種類
         is_judge = st.instance_type in config.JUDGE_LIKE_INSTANCES          # 判定と自爆だけ通す種類
         is_group = st.instance_type in GroupRound.GROUP_INSTANCES
 
@@ -3608,7 +3423,7 @@ class LogMonitor:
 
         tag = self._list_tag(st.is_continue_round, is_open_special_round_target)
         self._log(f"判定: {format_terror_ids(all_ids)} / {round_type} {tag}"
-                  + self._overlay_label(all_ids) + self._basis_for_log(all_ids))
+                  + self._overlay_label(all_ids))
 
         if st.is_continue_round:
             if not is_open_special_round_target and not was_continue_round:
@@ -3623,7 +3438,7 @@ class LogMonitor:
                 if not self._hands_free():
                     Recorder.on_continue_start(self.window_idx)
                 self._log("⏸ 続行ラウンド中 → ほかの窓のフリーズ開始")
-            if (is_open_special_round_target and is_private
+            if (is_open_special_round_target and is_afk_move
                     and RoundDecision.open_special_active(st.open_special_round_wins,
                                                           self._afk_target())):
                 if st.died_this_round:
@@ -3633,8 +3448,8 @@ class LogMonitor:
                     st.is_open_special_round_round = True
                     self._log(f"{self._unlock_target()}クラ解放ラウンド開始（勝利数: {st.open_special_round_wins}/{self._unlock_target()}）")
                     self._start_daemon(self._action.do_open_special_round_loop)
-            elif is_open_special_round_target and not is_private:
-                self._log("DTM/WaldoラウンドだがAFK解除はprivateのみ")
+            elif is_open_special_round_target and not is_afk_move:
+                self._log("DTM/WaldoラウンドだがAFK解除はprivate・実績集会のみ")
             elif is_open_special_round_target:
                 self._log(f"DTM/Waldoラウンドだが{self._unlock_target()}勝達成済み→AFK解除なし")
         else:

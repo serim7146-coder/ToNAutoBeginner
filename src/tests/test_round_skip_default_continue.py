@@ -173,7 +173,8 @@ class TestSabotageLooksAtTheStarKeyOnly(_SkipCase):
     def test_star_in_the_default_continues_even_with_host_wishes_against_it(self):
         ContinueTable.set_current(_defaults({STAR: [7]}))
         monitor = self._sabotage()
-        monitor.host_wishes = {"みているひと": {STAR: {99}}}
+        monitor.keepOn_set = {STAR: {99}}
+        monitor.st.local_player_name = "みているひと"
 
         self.assertEqual(LogMonitor.LogMonitor._outcome(self._plan_of(monitor)), "continue")
 
@@ -183,14 +184,16 @@ class TestSabotageLooksAtTheStarKeyOnly(_SkipCase):
         ContinueTable.set_current(_defaults({STAR: [7]}))
         monitor = self._monitor({}, round_type="Sabotage", ids=(7,))
         monitor.cfg.skip_rounds = {"Classic"}
-        monitor.host_wishes = {"みているひと": {STAR: {99}}}
+        monitor.keepOn_set = {STAR: {99}}
+        monitor.st.local_player_name = "みているひと"
         monitor.st.sus_players = ["だれか"]
         with_table = self._plan_of(monitor)
 
         ContinueTable.set_current(Store())
         monitor_without_table = self._monitor({}, round_type="Sabotage", ids=(7,))
         monitor_without_table.cfg.skip_rounds = {"Classic"}
-        monitor_without_table.host_wishes = {"みているひと": {STAR: {99}}}
+        monitor_without_table.keepOn_set = {STAR: {99}}
+        monitor_without_table.st.local_player_name = "みているひと"
         monitor_without_table.st.sus_players = ["だれか"]
         without_table = self._plan_of(monitor_without_table)
 

@@ -114,6 +114,7 @@ class ActionExecutor:
         self._skip_wake = threading.Event()   # 自爆: 死亡・リスポーン・自爆キャンセル・ツール停止
         self._stop_wake = threading.Event()   # ジャンプ: ツール停止（_stopped の写し）
         self._move_wake = threading.Event()   # 移動: ツール停止・private でなくなった（_move_stopped の写し）
+        self._afk_move_wake = threading.Event()   # AFK 回避の歩き: ツール停止・歩いてよい種類でなくなった（_afk_move_stopped の写し）
         self._chase_lock = threading.Lock()
         self._chase_dir = None            # 回っている向き（"cw" / "ccw"）。止まっていれば None
         self._chase_stop = None           # 送り直しのスレッドを止める合図
@@ -133,6 +134,8 @@ class ActionExecutor:
         self._give_up_loop_round = -1     # あきらめた後のやり直しのループが回っているラウンド（FL。二重に回さない）
         self._give_up_retries = 0         # そのラウンドで、あきらめた後にやり直した回数（FL）
         self._fetched_round = -1          # アイテム取得で店へ行ったラウンド（EY: 押し直しは Begin の前へ戻ってから）
+        self._origin_note_seq = -1        # 元のアイテムを取りに行かない理由を画面に出したラウンド（1 ラウンドに 1 回）
+        self._origin_fetching = False     # 直前の取りに行きが、8 Pages・Punished の後の元のアイテムだったか
         self._last_press = "click"        # 直前の回で何で押したか（"dip" / "click"）
         self._dip_landed = False          # 直前の差し込みでカーソルを置けたか
         # 受信の準備（bind）が済んだことを横移動側へ伝える。
@@ -361,7 +364,8 @@ class ActionExecutor:
         条件が変わりうる所（監視の開始・停止・インスタンス移動・ワールド移動）から呼ぶ。
         立てっぱなしにしない（private に戻ったら下ろす）"""
         for event, blocked in ((self._stop_wake, self._stopped()),
-                               (self._move_wake, self._move_stopped())):
+                               (self._move_wake, self._move_stopped()),
+                               (self._afk_move_wake, self._afk_move_stopped())):
             if blocked:
                 event.set()
             else:
@@ -374,6 +378,16 @@ class ActionExecutor:
     def _move_stopped(self) -> bool:
         """移動を押している最中にやめるか。止めた・private でなくなった（自爆は見ない）"""
         return self._stopped() or not self.can_operate()
+
+    def can_afk_move(self) -> bool:
+        """AFK 回避の歩きを送ってよいか（config.AFK_MOVE_INSTANCES: private 相当＋実績・アイテム集会。
+        依頼者 2026-11-20）。can_operate より広い。AFK 回避の歩き（do_afk_watch の微移動・DTM/Waldo と Glorbo の
+        AFK 解除ループ）以外の操作はこれを見ない"""
+        return self._st.in_ton_world and self._st.instance_type in config.AFK_MOVE_INSTANCES
+
+    def _afk_move_stopped(self) -> bool:
+        """AFK 回避の歩きを押している最中にやめるか。止めた・歩いてよい種類でなくなった"""
+        return self._stopped() or not self.can_afk_move()
 
     def _trace(self, msg: str):
         """debug.log へ（公開ログには出さない）。窓の番号を付ける"""
@@ -396,6 +410,21 @@ class ActionExecutor:
         if not self.can_operate():
             self._trace(f"[操作] 移動 {direction} しません（private でない）")
             return False
+        return self._send_move(direction, seconds, self._move_stopped, self._move_wake)
+
+    def move_for_afk(self, direction: str, seconds: float):
+        """AFK 回避の歩き。送り方は move と同じ（OSC、使えない窓は背面のキー）。送ってよいかだけ違い、
+        can_operate ではなく can_afk_move（config.AFK_MOVE_INSTANCES。実績・アイテム集会でも送る）を見る。
+        押している最中にやめる条件・起こす合図も同じ種類（_afk_move_stopped・_afk_move_wake）"""
+        if seconds <= 0:
+            return
+        if not self.can_afk_move():
+            self._trace(f"[操作] AFK 回避の移動 {direction} しません（歩いてよい種類のインスタンスでない）")
+            return False
+        return self._send_move(direction, seconds, self._afk_move_stopped, self._afk_move_wake)
+
+    def _send_move(self, direction: str, seconds: float, stop, wake):
+        """move・move_for_afk の送り方（OSC、使えない窓は背面のキー）。送ってよいかは呼ぶ側が見る"""
         self._trace(f"[操作] 移動 {direction} {seconds:.2f}秒（{'OSC' if self._osc is not None else 'キー'}）")
         if self._osc is not None:
             address = {"forward": "/input/MoveForward",
@@ -403,14 +432,12 @@ class ActionExecutor:
                        "left": "/input/MoveLeft",
                        "right": "/input/MoveRight"}.get(direction)
             if address:
-                ok = self._osc.press(address, seconds,
-                                     stop=self._move_stopped, wake=self._move_wake)
+                ok = self._osc.press(address, seconds, stop=stop, wake=wake)
                 self._osc.stop_all(repeat=1)
                 return ok is not False
         key = {"forward": "w", "back": "s", "left": "a", "right": "d"}.get(direction)
         if key and not WindowOperator.hold_key_background(
-                self._cfg.hwnd, key, seconds,
-                stop=self._move_stopped, wake=self._move_wake):
+                self._cfg.hwnd, key, seconds, stop=stop, wake=wake):
             self._log("⚠ 移動キーを送れませんでした（窓が最小化されている等）")
             return False
         return True
@@ -571,6 +598,10 @@ class ActionExecutor:
         st = self._st
         if self._hands_free():
             return
+        reason = self._origin_skip_reason()
+        if reason and self._origin_note_seq != st.round_seq:
+            self._origin_note_seq = st.round_seq
+            self._log(reason)
         if SharedState.get_item_begin_mode() and self._auto_begin_active():
             # アイテム取得→Begin モード: 列の先頭にいるあいだ、ほかの窓が返す
             # 前面の札を引き継ぐ（元の窓を一瞬挟まない）
@@ -2063,13 +2094,19 @@ class ActionExecutor:
                     # アイテム取得→Begin モードで RoundOver に鳴らした回は鳴らない（1ラウンド1回）
                     self.announce_item_lost_once()
                 outcome = self._fetch_item(round_seq, *fetch) if fetch else None
-                if outcome is None:
-                    # 取りに行けない: 今のアイテムロストの案内（前面化・音声）。リスポーンでアイテムが外れたことを
-                    # opted in の行で案内済みなら、二重にしない（装備を待つ。依頼者 2026-11-19）
+
+                def give_notice():
+                    # リスポーンでアイテムが外れたことを opted in の行で案内済みなら、二重にしない（装備を待つ。依頼者 2026-11-19）
                     if st.respawn_notice_seq != st.round_seq:
                         self._attend_to_item_loss()
+                if outcome is None:
+                    # 取りに行けない: 今のアイテムロストの案内（前面化・音声）
+                    give_notice()
                 elif outcome == "stopped":
                     return
+                else:
+                    # 元のアイテムを取りに行って失敗したときだけ、いつもの案内を出す
+                    self._notice_after_origin_fetch(outcome, round_seq, give_notice)
                 # 取りに行って失敗・時間切れ・ラウンド開始: 何もしない（音・前面化・フリーズなし）。
                 # 次のラウンドでまた取りに行く
             self._log("アイテム装備を待っています… （装備すると自動再開）")
@@ -2107,18 +2144,82 @@ class ActionExecutor:
         name = ItemCatalog.item_name(item_id, config.ITEMS)
         return f"{shop} Shop の {name or f'#{item_id}'}"
 
-    def item_fetch_target(self) -> tuple | None:
-        """自動取得するなら (店, アイテムの番号)。設定 OFF・OSC でない・ツールが Begin を
-        押さない窓・このラウンドにロストしたアイテムが分からない・Others や
-        表に無いアイテム → None（今どおり）。完全放置モードでも取りに行くが、
-        Guidance Plush だけ（依頼者）"""
+    def _tool_skips_begin(self) -> bool:
+        """このラウンドは、ツールが Begin を押さない窓か（自動 Begin が OFF・続行の後は自動 Begin しない）。
+        private でない窓かどうかは見ない（呼ぶ側が can_operate で見る）"""
+        st = self._st
+        return not self._auto_begin_active() or st.begin_skipped_seq == st.round_seq
+
+    def _origin_for_lost(self) -> int:
+        """8 Pages・Punished の後に取りに行く元のアイテムの番号。最後にロストしたのが、差し替えで持ち込んだ
+        アイテム（元と別）のときだけ。それ以外は 0（ロストしたアイテム自身を取りに行く）"""
+        st = self._st
+        origin, lost = st.origin_item_id, st.last_lost_item_id
+        if origin and lost and lost != origin and lost in st.brought_item_ids:
+            return origin
+        return 0
+
+    def _origin_skip_reason(self) -> str | None:
+        """元のアイテムを取りに行かない理由（画面に出す文）。元のアイテムを取る回でなければ None。
+        自動取得の設定が OFF の窓は、取らないのが当たり前なので「条件を満たさない」は出さない"""
+        origin = self._origin_for_lost()
+        if not origin:
+            return None
+        lost = self._st.last_lost_item_id
+
+        def name(item_id):
+            return ItemCatalog.label(item_id, config.ITEMS)
+        origin_shop = ItemFetch.shop_for(origin, config.ITEMS)
+        if origin_shop is None:
+            return f"元のアイテム（{name(origin)}）は店に無いので取りに行きません"
+        if origin_shop == ItemFetch.shop_for(lost, config.ITEMS):
+            return f"元のアイテム（{name(origin)}）は {name(lost)} と同じ店なので取りに行きません"
+        if (SharedState.get_item_fetch()
+                and self.item_fetch_target("spawn" if self._tool_skips_begin() else "begin") is None):
+            return f"元のアイテム（{name(origin)}）は自動取得の条件を満たさないので取りに行きません"
+        return None
+
+    def _notice_after_origin_fetch(self, outcome, round_seq: int, notice):
+        """元のアイテムを取りに行って失敗したら、いつもの案内を出す（前面化・音声・フリーズ）。
+        取りに行ったのが元のアイテムのときだけ。装備できた・ほかのアイテムを装備した・止めた・
+        ラウンドが変わった・もう装備している場合は出さない。notice は案内を出す関数（呼ぶ側の条件つき）"""
+        st = self._st
+        if not self._origin_fetching:
+            return
+        self._origin_fetching = False
+        if outcome not in ("failed", "timeout", "frozen", "front_lost", "wrong_item"):
+            return
+        if st.round_seq != round_seq or st.item_id:
+            return
+        st.item_lost_announced = False      # 取りに行く前に音だけ鳴らしている。案内でもう一度鳴らす
+        notice()
+
+    def item_fetch_target(self, route: str = "begin") -> tuple | None:
+        """自動取得するなら (店, アイテムの番号)。設定 OFF・OSC でない・このラウンドにロストしたアイテムが
+        分からない・Others や表に無いアイテム → None（今どおり）。完全放置モードでも取りに行くが、
+        Guidance Plush だけ（依頼者）。
+        route: "begin"（今まで。ツールが Begin を押す窓で、Begin が通った後に取りに行く）・
+        "spawn"（ツールが Begin を押さない回。2026-11-20。ラウンドの後・ロビーのリスポーンの後に、リスポーン位置から
+        取りに行く。速さの受信（接地）が要る・放置モードは行かない・ツールが Begin を押さない回だけ）"""
         st = self._st
         if SharedState.get_item_begin_mode():
             return None     # アイテム取得→Begin モードでは自動取得を動かさない（依頼者）
-        if (not SharedState.get_item_fetch() or self._osc is None
-                or not self._auto_begin_active() or not self.can_operate()):
+        if not SharedState.get_item_fetch() or self._osc is None or not self.can_operate():
+            return None
+        if route == "spawn":
+            if self._receiver is None or self._hands_free() or not self._tool_skips_begin():
+                return None
+        elif not self._auto_begin_active():
             return None
         item_id = st.last_lost_item_id      # 最後にロストしたもの（装備かインスタンス変更で消える）
+        origin = self._origin_for_lost()
+        if origin:
+            # 8 Pages・Punished で差し替えたアイテムがロストした: 取りに行くのは元のアイテム。店は最後に選んだ
+            # アイテムを開くので、差し替えたアイテムと同じ店では元のアイテムを選べない。店に無いアイテムも取れない
+            origin_shop = ItemFetch.shop_for(origin, config.ITEMS)
+            if origin_shop is None or origin_shop == ItemFetch.shop_for(item_id, config.ITEMS):
+                return None
+            item_id = origin
         if self._hands_free() and item_id != RoundDecision.guidance_plush_id():
             return None
         shop = ItemFetch.shop_for(item_id, config.ITEMS)
@@ -2127,9 +2228,11 @@ class ActionExecutor:
         return shop, item_id
 
     def _fetch_stopped(self, round_seq: int, deadline: float, want: int | None = None,
-                       extra_stop=None) -> str | None:
+                       extra_stop=None, origin: int | None = None) -> str | None:
         """want: Guidance Plush を取りに行くとき（DZ）の番号。そのときは、ほかのアイテムを持っていても
-        続け、Guidance Plush を持ったら equipped。extra_stop: 入室操作の中止など（True で stopped）"""
+        続け、Guidance Plush を持ったら equipped。extra_stop: 入室操作の中止など（True で stopped）。
+        origin: 8 Pages・Punished の後に元のアイテムを取りに行くときの番号。元のアイテムを持ったら equipped、
+        ほかのアイテムを持ったら other_item（装備した人が決めたので、取りに行くのをやめる）"""
         st = self._st
         if not self._is_running() or (extra_stop is not None and extra_stop()):
             return "stopped"
@@ -2140,6 +2243,11 @@ class ActionExecutor:
         if want is not None:
             if st.item_id == want:
                 return "equipped"
+        elif origin:
+            if st.item_id == origin:
+                return "equipped"
+            if st.item_id:
+                return "other_item"
         elif st.item_id and not st.waiting_for_equip:
             return "equipped"               # 利用者が装備した
         _eq_ok, con_ok, spd_ok, rnd_ok = self._freezes_ok()
@@ -2152,18 +2260,24 @@ class ActionExecutor:
         return None
 
     def _fetch_item(self, round_seq: int, shop: str, item_id: int, plush: bool = False,
-                    extra_stop=None) -> str:
+                    extra_stop=None, route: str = "begin") -> str:
         """Begin が通った後に店へ取りに行く。"ok"・"failed"・"timeout"・"round"・"stopped"・"equipped"。
         移動は OSC（ロック外）。照準とクリックは前面化が要るので排他の中で行い、終わったら前面を返す。
-        plush: Guidance Plush の取り方（DZ。Event → スクロール → Have Plush → Equip）"""
+        plush: Guidance Plush の取り方（DZ。Event → スクロール → Have Plush → Equip）。
+        route: "spawn" はツールが Begin を押さない回（リスポーン位置から左前へ歩いて段差を降りる。
+        ItemFetch.Fetcher.move_to_shop_from_spawn）。"begin" は Begin の位置から（move_to_shop）"""
         st = self._st
         head = f"[操作] [窓{st.window_idx}]"
         deadline = time.time() + config.ITEM_FETCH_LIMIT_SEC
         receiver = self._receiver
         want = item_id if plush else None
+        # 8 Pages・Punished の後に元のアイテムを取りに行くか（item_fetch_target が元の番号を返している）
+        origin = self._origin_for_lost()
+        is_origin = bool(origin) and not plush and item_id == origin
+        self._origin_fetching = is_origin
 
         def stopped():
-            return self._fetch_stopped(round_seq, deadline, want, extra_stop)
+            return self._fetch_stopped(round_seq, deadline, want, extra_stop, origin if is_origin else None)
 
         def grounded():
             return receiver.grounded_or_none if receiver is not None else None
@@ -2187,13 +2301,18 @@ class ActionExecutor:
             client_height=lambda: WindowOperator.client_height(self._cfg.hwnd),
             speed=self._receiver_speed if receiver is not None else None,
             on_miss=lambda shot, why: FetchMiss.save(shot, st.window_idx, why))
+        if is_origin:
+            # Equip で別のアイテムが装備されたら止める。押す直前に、ツールが元のアイテムのために押すと LogMonitor へ知らせる
+            fetcher.stop_on_other_item = True
+            fetcher.before_equip_click = lambda: setattr(st, "origin_equip_pressed", origin)
         name = self._fetch_label(shop, item_id)
         self._fetched_round = st.round_seq          # 柵を越えて店へ行く（EY: 押し直しは Begin の前へ戻ってから）
         self._log(f"アイテム取得: {name} を取りに行きます")
         DebugLog.write(f"{head} アイテム取得: 開始（{name}）")
         outcome = "failed"
         try:
-            if fetcher.move_to_shop():
+            moved = fetcher.move_to_shop_from_spawn() if route == "spawn" else fetcher.move_to_shop()
+            if moved:
                 outcome = self._fetch_in_front(fetcher, shop, item_id, plush)
         except ItemFetch.Stopped as e:
             outcome = e.args[0]
@@ -2201,6 +2320,7 @@ class ActionExecutor:
             DebugLog.exception("ActionExecutor._fetch_item")
             outcome = "failed"
         finally:
+            st.origin_equip_pressed = 0
             if self._osc is not None:
                 self._osc.stop_all(repeat=1)
         DebugLog.write(f"{head} アイテム取得: 結果 {outcome}")
@@ -2211,6 +2331,12 @@ class ActionExecutor:
             self._log("アイテム取得: 装備できました")
         elif outcome == "late":
             self._log("⚠ アイテム取得: 順番待ちで間に合わないため、この回は見送ります（次のラウンドでまた）")
+        elif outcome == "wrong_item":
+            other = fetcher.other_item_id
+            self._log(f"⚠ 違うアイテム（{ItemCatalog.label(other, config.ITEMS)}）が装備されました → やめます")
+        elif outcome == "other_item":
+            other = st.item_id
+            self._log(f"{ItemCatalog.label(other, config.ITEMS)} を装備 → 取りに行くのをやめます")
         elif outcome != "equipped":
             why = {"failed": "取れませんでした", "timeout": f"{config.ITEM_FETCH_LIMIT_SEC:.0f}秒で間に合いません",
                    "round": "ラウンドが始まりました", "stopped": "停止しました",
@@ -2219,6 +2345,81 @@ class ActionExecutor:
                    "front_lost": "この窓が前面でなくなりました"}.get(outcome, outcome)
             self._log(f"⚠ アイテム取得: {why} → やめます")
         return "ok" if outcome == "equipped" else outcome
+
+    def _equipped_since(self, equip_seq: int) -> bool:
+        """待ち・向きの直しを始めてから、アイテムを装備したか（Equipping の行が来て、今アイテムを持っている）。
+        item_id だけで見ない: Randomizer の差し替えなど、ロストの案内が要るのに item_id が残る回があるため。
+        装備待ちが外れている（これまでの見方）か、待つ間に装備の行が来ていれば装備済み"""
+        st = self._st
+        return bool(st.item_id) and (not st.waiting_for_equip or st.equip_seen_seq != equip_seq)
+
+    def fetch_after_round_without_begin(self, round_seq: int):
+        """ツールが Begin を押さない回（自動 Begin OFF・続行の後は自動 Begin しない）の RoundOver の後に、ロストした
+        アイテムを取りに行く（2026-11-20。LogMonitor._on_round_over が裏のスレッドで始める）。Begin を押す窓なら移動を始める
+        RoundOver + BEGIN_WAIT_SEC まで待ち、そこからリスポーン位置を出発点に取りに行く。待つ間に止めた・ラウンドが
+        変わった・始まった・private でなくなった → 黙って終わる。取りに行けない（条件が変わった）ときは今の案内。
+        取りに行って失敗・時間切れ・ほかの窓のフリーズ・ラウンド開始 → 何もしない（次のラウンドでまた）"""
+        st = self._st
+        equip_seq = st.equip_seen_seq
+        if not self._wait_run_respawn():
+            return
+        start_at = st.round_over_time + config.BEGIN_WAIT_SEC
+        while True:
+            if (not self._is_running() or st.round_seq != round_seq or st.in_round
+                    or not self.can_operate()):
+                return
+            remain = start_at - time.time()
+            if remain <= 0:
+                break
+            time.sleep(min(0.1, remain))
+        if self._equipped_since(equip_seq):
+            return                          # 待つ間に装備した。案内も取得もしない
+        fetch = self.item_fetch_target("spawn")
+        if fetch is None:
+            if st.respawn_notice_seq != st.round_seq:
+                self._attend_to_item_loss()
+            return
+        self.announce_item_lost_once()      # 取りに行くときは音だけ（今の自動取得と同じ）
+        outcome = self._fetch_item(round_seq, *fetch, route="spawn")
+
+        def give_notice():
+            if st.respawn_notice_seq != st.round_seq:
+                self._attend_to_item_loss()
+        self._notice_after_origin_fetch(outcome, round_seq, give_notice)
+
+    def fetch_after_lobby_respawn(self, round_seq: int, on_cannot=None):
+        """ロビーでリスポーンしてアイテムが外れたとき（opted in の行。LogMonitor._on_opted_in が裏のスレッドで始める）に、
+        ロストしたアイテムを取りに行く（2026-11-20）。リスポーンは済んでいる（押さない）ので、Run のリスポーンの後と
+        同じ後ろへ → 左へ → 向きの直しをして同じ位置・向きにしてから、リスポーン位置から取りに行く。
+        正面を向けない・条件が変わった → 歩かずに今の案内（on_cannot。無ければ _attend_to_item_loss）。
+        停止・ラウンドが変わった・始まった・private でなくなった → 黙って終わる"""
+        st = self._st
+        cannot = on_cannot or self._attend_to_item_loss
+        equip_seq = st.equip_seen_seq
+        self._run_respawn_idle.clear()
+        self._noted_round_over_after_respawn = False
+        self._respawn_lobby = True              # 続けてよいかは _lobby_still（ラウンドの外・Begin が通っていない）
+        try:
+            faced = self._after_respawn_and_face(round_seq, "リスポーンでアイテムが外れた後")
+        finally:
+            self._respawn_lobby = False
+            self._run_respawn_idle.set()
+        if (not self._is_running() or st.in_round or st.round_seq != round_seq
+                or not self.can_operate()):
+            return
+        if self._equipped_since(equip_seq):
+            return                          # 向きを直す間に装備した。案内も取得もしない
+        if not faced:
+            self._log("アイテム取得: 正面を向けなかったので歩きません")
+            cannot()
+            return
+        fetch = self.item_fetch_target("spawn")
+        if fetch is None:
+            cannot()
+            return
+        self.announce_item_lost_once()
+        outcome = self._fetch_item(round_seq, *fetch, route="spawn")
+        self._notice_after_origin_fetch(outcome, round_seq, cannot)
 
     def request_plush_retry(self, why: str):
         """入室時に Guidance Plush を取れなかった（ER）。次の普通のラウンドの後から、最大 PLUSH_RETRY_MAX 回
@@ -2405,7 +2606,6 @@ class ActionExecutor:
     def _respawn_and_face(self, round_seq: int, label: str) -> bool:
         """リスポーン → 後ろへ → 左へ → 向きの直し（do_run_respawn の中身。店に行った後の押し直しでも使う。EY）。
         最後（正面を向く）まで続けられたら True"""
-        head = f"[操作] [窓{self._st.window_idx}] Run:"
         self._run_respawn_idle.clear()
         self._noted_round_over_after_respawn = False
         self._respawn_menu_open = False         # Esc のメニューを開いているか（_respawn_press が持つ）
@@ -2414,55 +2614,62 @@ class ActionExecutor:
             if why:
                 self._log(f"{label}: リスポーンできませんでした（{why}）")
                 return False
-            # 「Player respawned」から RUN_BACK_DELAY_SEC 待ってから後ろへ（EP: 直後の速さが残っていて、
-            # 動き出しから数えるのが 0 秒と取り違えていた）。待つ間に止めた・ラウンドが変わったらやめる
-            deadline = time.time() + config.RUN_BACK_DELAY_SEC
-            while time.time() < deadline:
-                if not self._run_after_respawn(round_seq):
-                    DebugLog.write(f"{head} 停止された、またはラウンドが変わりました → 移動をやめます")
-                    return False
-                time.sleep(min(config.RUN_RESPAWN_POLL_SEC, max(0.0, deadline - time.time())))
-            late = self._st.round_type in config.LATE_ROUND         # Punished 後は足が遅いので長く下がる
-            back_sec = config.RUN_RESPAWN_BACK_SEC_LATER if late else config.RUN_RESPAWN_BACK_SEC
-            for address, sec in (("/input/MoveBackward", back_sec),
-                                 ("/input/LookLeft", config.RUN_RESPAWN_TURN_SEC)):
-                if not self._run_after_respawn(round_seq):
-                    DebugLog.write(f"{head} 停止された、またはラウンドが変わりました → 移動をやめます")
-                    return False
-                DebugLog.write(f"{head} {address} {sec:.2f}秒")
-                # 下がる動きは実際に動いた量を debug.log へ（EE。受信が無ければ書かない）
-                sampler = None
-                if address == "/input/MoveBackward" and self._receiver is not None:
-                    sampler = MotionSampler(self._receiver, lambda m: DebugLog.write(f"{head} 後ろへ: {m}"))
-                    sampler.start()
-                try:
-                    if sampler is not None:
-                        # 動き出しから数える（EH: 12:09 窓3 は動き出し 0.75 秒で下がり足りなかった）
-                        _ok, extension, how, repressed = self._press_counted_from_start(
-                            [(address, sec)], lambda: not self._run_after_respawn(round_seq),
-                            config.BEGIN_USUAL_START_SEC, config.RUN_EXTEND_MAX_SEC,
-                            lambda m: DebugLog.write(f"{head} 後ろへ: {m}"))
-                        sampler.suffix = counted_note(extension, how, repressed)
-                    else:
-                        self._osc.press(address, sec, stop=lambda: not self._run_after_respawn(round_seq))
-                finally:
-                    if sampler is not None:
-                        sampler.release()
-                self._osc.stop_all(repeat=1)            # 途中でやめても押したままにしない
-            fixed = self._face_the_stairs(round_seq)
-            moved = self._fix_depth(round_seq)
-            if moved:
-                self._log(f"Run: 位置を直しました（{moved}）")
-                fixed += self._face_the_stairs(round_seq)     # 前後に動かしたら向きをもう 1 周
-            if not self._run_after_respawn(round_seq):
-                return False
-            self._log(f"{label}: リスポーンして正面を向きました"
-                      + (f"（向きを {fixed} 回直しました）" if fixed else ""))
-            if not self._respawn_lobby:
-                self._take_pos_run()            # Run の後の撮影（EQ）。店に行った後には撮らない
-            return True
+            return self._after_respawn_and_face(round_seq, label)
         finally:
             self._run_respawn_idle.set()
+
+    def _after_respawn_and_face(self, round_seq: int, label: str) -> bool:
+        """リスポーンした後の、後ろへ → 左へ → 向きの直し（_respawn_and_face の後半。ロビーでリスポーンした後の
+        取得（fetch_after_lobby_respawn）も使う）。リスポーンの押し・_run_respawn_idle の出し入れはしない（呼ぶ側）。
+        最後（正面を向く）まで続けられたら True"""
+        head = f"[操作] [窓{self._st.window_idx}] Run:"
+        # 「Player respawned」から RUN_BACK_DELAY_SEC 待ってから後ろへ（EP: 直後の速さが残っていて、
+        # 動き出しから数えるのが 0 秒と取り違えていた）。待つ間に止めた・ラウンドが変わったらやめる
+        deadline = time.time() + config.RUN_BACK_DELAY_SEC
+        while time.time() < deadline:
+            if not self._run_after_respawn(round_seq):
+                DebugLog.write(f"{head} 停止された、またはラウンドが変わりました → 移動をやめます")
+                return False
+            time.sleep(min(config.RUN_RESPAWN_POLL_SEC, max(0.0, deadline - time.time())))
+        late = self._st.round_type in config.LATE_ROUND         # Punished 後は足が遅いので長く下がる
+        back_sec = config.RUN_RESPAWN_BACK_SEC_LATER if late else config.RUN_RESPAWN_BACK_SEC
+        for address, sec in (("/input/MoveBackward", back_sec),
+                             ("/input/LookLeft", config.RUN_RESPAWN_TURN_SEC)):
+            if not self._run_after_respawn(round_seq):
+                DebugLog.write(f"{head} 停止された、またはラウンドが変わりました → 移動をやめます")
+                return False
+            DebugLog.write(f"{head} {address} {sec:.2f}秒")
+            # 下がる動きは実際に動いた量を debug.log へ（EE。受信が無ければ書かない）
+            sampler = None
+            if address == "/input/MoveBackward" and self._receiver is not None:
+                sampler = MotionSampler(self._receiver, lambda m: DebugLog.write(f"{head} 後ろへ: {m}"))
+                sampler.start()
+            try:
+                if sampler is not None:
+                    # 動き出しから数える（EH: 12:09 窓3 は動き出し 0.75 秒で下がり足りなかった）
+                    _ok, extension, how, repressed = self._press_counted_from_start(
+                        [(address, sec)], lambda: not self._run_after_respawn(round_seq),
+                        config.BEGIN_USUAL_START_SEC, config.RUN_EXTEND_MAX_SEC,
+                        lambda m: DebugLog.write(f"{head} 後ろへ: {m}"))
+                    sampler.suffix = counted_note(extension, how, repressed)
+                else:
+                    self._osc.press(address, sec, stop=lambda: not self._run_after_respawn(round_seq))
+            finally:
+                if sampler is not None:
+                    sampler.release()
+            self._osc.stop_all(repeat=1)            # 途中でやめても押したままにしない
+        fixed = self._face_the_stairs(round_seq)
+        moved = self._fix_depth(round_seq)
+        if moved:
+            self._log(f"Run: 位置を直しました（{moved}）")
+            fixed += self._face_the_stairs(round_seq)     # 前後に動かしたら向きをもう 1 周
+        if not self._run_after_respawn(round_seq):
+            return False
+        self._log(f"{label}: リスポーンして正面を向きました"
+                  + (f"（向きを {fixed} 回直しました）" if fixed else ""))
+        if not self._respawn_lobby:
+            self._take_pos_run()            # Run の後の撮影（EQ）。店に行った後には撮らない
+        return True
 
     def _face_the_stairs(self, round_seq: int) -> int:
         """撮影で階段の上の構造の絵（RunFace）を探し、真ん中からずれていれば短く回して直す（背面・OSC。
@@ -3017,11 +3224,11 @@ class ActionExecutor:
         self._press_drop(head, f"{why}ので、アイテムを落としました")
 
     def _press_drop(self, head: str, message: str):
-        """/input/DropRight を押して離す。OSC の窓で、private 相当・干し芋・焼き芋のときだけ
-        （config.DROP_ITEM_INSTANCES。HF）。持っているかは見ない。押している最中にやめるのはマクロを止めたときだけ
-        （干し芋・焼き芋は can_operate が偽なので、_move_stopped だと押した直後に離してしまう）"""
+        """/input/DropRight を押して離す。OSC の窓で、private 相当・干し芋・焼き芋・実績・アイテム集会のときだけ
+        （config.DROP_ITEM_INSTANCES。HF・依頼者 2026-11-20）。持っているかは見ない。押している最中にやめるのはマクロを止めたときだけ
+        （干し芋・焼き芋・実績・アイテム集会は can_operate が偽なので、_move_stopped だと押した直後に離してしまう）"""
         if self._osc is None or self._st.instance_type not in config.DROP_ITEM_INSTANCES:
-            DebugLog.write(f"{head} アイテムを落としません（{'OSC が使えない窓' if self._osc is None else 'private でも干し芋・焼き芋でもない'}）")
+            DebugLog.write(f"{head} アイテムを落としません（{'OSC が使えない窓' if self._osc is None else 'private・干し芋・焼き芋・実績集会のどれでもない'}）")
             return
         self._osc.press("/input/DropRight", config.CONTINUE_DROP_PRESS_SEC, stop=self._stopped)
         DebugLog.write(f"{head} /input/DropRight を押して離しました")
@@ -3339,8 +3546,8 @@ class ActionExecutor:
 
     def do_afk_watch(self, round_seq: int):
         """ツールが自爆しないラウンドの AFK 回避（EZ。依頼者 2026-10-15）。生きている間、速さ（OSC の受信。ツールが
-        動かした分も動いたに数える）が AFK_MOVING_SPEED 未満のまま AFK_STILL_SEC たったら、private の窓は微移動
-        （DTM/Waldo の AFK 解除ループと同じ動かし方）、それ以外は警告音。どちらの後も数え直す。速さを一度も
+        動かした分も動いたに数える）が AFK_MOVING_SPEED 未満のまま AFK_STILL_SEC たったら、private 相当・実績・アイテム集会
+        の窓（config.AFK_MOVE_INSTANCES）は微移動（DTM/Waldo の AFK 解除ループと同じ動かし方）、それ以外は警告音。どちらの後も数え直す。速さを一度も
         受けていない窓は鳴らさない・動かさない（FG）。死んだ・ラウンドが終わった・止めた → やめる"""
         st = self._st
         still_since = last_check = time.time()
@@ -3371,8 +3578,8 @@ class ActionExecutor:
                 # 動かさない（FG: 依頼者の判断 A。0 が届いた後に何も来ないのは止まっているのと同じなので、そちらは鳴らす）
                 DebugLog.write(f"[操作] [窓{st.window_idx}] AFK 回避: 速度を受けていません → 鳴らしません・動かしません")
                 continue
-            if self.can_operate():
-                self.move("forward", config.OPERATOR_WAIT_SEC)
+            if self.can_afk_move():
+                self.move_for_afk("forward", config.OPERATOR_WAIT_SEC)
                 self._log(f"AFK 回避: {config.AFK_STILL_SEC:.0f} 秒動いていません → 微移動")
             else:
                 PlaySound.play_sound(getattr(self._cfg, "voice_afk", ""), kind="afk")
@@ -3414,10 +3621,10 @@ class ActionExecutor:
             elapsed = 0.0
             if _should_stop():
                 break
-            if not self.can_operate():
-                continue            # private でなければ送らない（ループは条件どおりに終わる）
+            if not self.can_afk_move():
+                continue            # 歩いてよい種類（AFK_MOVE_INSTANCES）でなければ送らない（ループは条件どおりに終わる）
             # OSCでも背面キーでもフォーカス不要。他窓の操作を妨げない
-            self.move("forward", config.OPERATOR_WAIT_SEC)
+            self.move_for_afk("forward", config.OPERATOR_WAIT_SEC)
             self._log("移動キー送信（ジャンプ代替）")
 
         self._log("AFK解除ループ終了")

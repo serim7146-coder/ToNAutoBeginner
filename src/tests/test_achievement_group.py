@@ -1,5 +1,6 @@
 """GT（依頼者 2026-10-25）: グループ「実績・アイテム集会」。Group+・グループオンリーのインスタンスでは、判定は private と同じ
-（続行リスト・窓ごとの表・ラウンド指定・3クラ・Glorbo）にして、実操作は自動自爆（do_skip）だけ。霧の看破は許可しない。
+（続行リスト・窓ごとの表・ラウンド指定・3クラ・Glorbo）にして、実操作は自動自爆（do_skip）・アイテムを落とす・AFK 回避の歩き
+（2026-11-20 に追加。tests.test_achievement_afk_drop）だけ。霧の看破は許可しない。
 ほかのアクセス（公開・分からない）は「その他のグループ」のまま全面禁止"""
 from tests.support import *  # noqa: F401,F403
 import FogEarlyRead
@@ -45,6 +46,7 @@ class TestTheType(unittest.TestCase):
         self.assertEqual((ACH, GID), ("実績・アイテム集会", "grp_4066ddbc-28e6-4e02-9148-2d5d912f9a4a"))
         self.assertEqual(config.JUDGE_LIKE_INSTANCES, config.PRIVATE_LIKE_INSTANCES | {ACH})
         self.assertNotIn(ACH, config.PRIVATE_LIKE_INSTANCES, "実操作は private だけ")
+        self.assertEqual(config.AFK_MOVE_INSTANCES, config.PRIVATE_LIKE_INSTANCES | {ACH}, "AFK 回避の歩きだけ広い")
         self.assertNotIn(ACH, GroupRound.GROUP_INSTANCES, "干し芋・焼き芋のグループ判定には入れない")
 
     def test_the_joining_line(self):
@@ -142,25 +144,26 @@ class TestJudging(_AchCase):
         self.assertEqual(self._result_of(self._ach({KEY: {7}})), "skip", "続行無効")
         self.assertEqual(self._result_of(self._ach({KEY: {1}}, ids=(8,))), "continue", "デフォ続行")
 
-    def test_dtm_continues_but_does_not_move(self):
+    def test_dtm_continues_and_starts_the_afk_loop(self):
         monitor = self._ach({KEY: {1}}, ids=(config.DTM_ID,))
         monitor.cfg.cancel_afk_wins = 3
         plan = monitor._plan("Classic", [config.DTM_ID], False)
         self.assertEqual(plan, ("list", True, True))
         self._decide(monitor)
         self.assertTrue(monitor.st.is_continue_round)
-        self.assertEqual(self.started, [], "3クラの AFK 解除ループ（移動）は private だけ")
-        self.assertFalse(monitor.st.is_open_special_round_round)
+        self.assertEqual(self.started, ["do_open_special_round_loop"], "3クラの AFK 解除ループ（歩き）は実績集会でも回す")
+        self.assertTrue(monitor.st.is_open_special_round_round)
 
-    def test_glorbo_continues_without_the_afk_loop(self):
+    def test_glorbo_continues_and_starts_the_afk_loop(self):
         monitor = self._ach({KEY: {config.GLORBO_ID}}, ids=(config.GLORBO_ID,))
         self.assertEqual(monitor._plan("Classic", [config.GLORBO_ID], False), ("glorbo",))
         monitor.cfg.skip_rounds = {"Classic"}
         play = self._decide(monitor)
         self.assertTrue(monitor.st.is_continue_round)
         play.assert_called_once()
-        self.assertEqual(self.started, [], "AFK 解除ループ（移動）は private だけ")
-        # private なら回る（比較）
+        self.assertEqual(self.started, ["do_open_special_round_loop"], "AFK 解除ループ（歩き）は実績集会でも回す")
+        # private も回る（比較）
+        self.started.clear()
         private = self._ach({KEY: {config.GLORBO_ID}}, itype=config.INSTANCE_PRIVATE, ids=(config.GLORBO_ID,))
         self._decide(private)
         self.assertEqual(self.started, ["do_open_special_round_loop"])
@@ -173,11 +176,14 @@ class TestJudging(_AchCase):
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.SKIP)
         self.assertEqual(GroupRound.decide(ACH, **args), GroupRound.decide(config.INSTANCE_PRIVATE, **args))
 
-    def test_the_host_list_is_required_before_skipping_with_others_present(self):
+    def test_others_are_warned_in_the_same_windows_as_before(self):
+        """ほかの人がいる警告は、判定する窓（private・実績・干し芋・焼き芋）だけ。その他のグループは出さない"""
         for itype in (config.INSTANCE_PRIVATE, ACH, config.INSTANCE_OTHER_GROUP):
             monitor = self._ach({}, itype=itype)
-            monitor._others_present = lambda: True
-            self.assertEqual(monitor._needs_host_list(), itype != config.INSTANCE_OTHER_GROUP, itype)
+            monitor.st.players = {"usr_me", "usr_other"}
+            monitor.st.local_user_id = "usr_me"
+            monitor.st.players_known = True
+            self.assertEqual(bool(monitor._others_warning_text()), itype != config.INSTANCE_OTHER_GROUP, itype)
 
     def test_hands_free_is_not_effective(self):
         SharedState.set_hands_free(True)
@@ -221,7 +227,8 @@ class TestNoOperation(unittest.TestCase):
         self.assertFalse(monitor._auto_begin_active())
         self.assertFalse(monitor._item_begin_mode_active())
 
-    def test_moves_item_fetch_run_respawn_and_drop_send_nothing(self):
+    def test_moves_item_fetch_and_run_respawn_send_nothing(self):
+        """アイテムを落とす・AFK 回避の歩きは実績集会でも送る（tests.test_achievement_afk_drop）。ここは送らない操作だけ"""
         st, ex = self._executor()
 
         class Osc:
@@ -249,7 +256,6 @@ class TestNoOperation(unittest.TestCase):
             self.assertFalse(ex.move("forward", 1.0))
             self.assertIsNone(ex.item_fetch_target(), "アイテム自動取得")
             ex.do_run_respawn(st.round_seq)
-            ex.drop_at_round_end(st.round_seq, "死んだ")
             ex.do_after_round()
         self.assertEqual(osc.sent, [])
         click.assert_not_called()

@@ -32,7 +32,6 @@ class WindowConfig:
     voice_foxy: str = ""
     voice_8pages: str = ""
     voice_punish: str = ""
-    voice_list_lost: str = ""
     voice_unbound: str = ""
     voice_midnight: str = ""
     voice_alternate: str = ""
@@ -95,12 +94,10 @@ class WindowState:
     # インスタンス内のプレイヤー（usr_ID。表示名は変わりうる）。自分も入る
     players: set = field(default_factory=set)
     # players を信用できるか。起動時に復元できなければ False のまま——
-    # 「他の人がいる」側に倒す（他人の周回を自分の tnl で裁かないため）
+    # 「他の人がいる」扱いにする（警告の文を分ける）
     players_known: bool = False
-    # 入室者の表示名（usr_ID → 名前）。主催リストの希望は表示名で持っている
+    # 入室者の表示名（usr_ID → 名前）
     player_names: dict = field(default_factory=dict)
-    # 希望が見つからなかった入室者（ログを1回だけ出すため）
-    unmatched_logged: set = field(default_factory=set)
     fog: bool = False
     is_continue_round: bool = False
     # DTM/Waldo による続行か（is_continue_round と一緒に落とす）。音量では通常扱い
@@ -165,6 +162,14 @@ class WindowState:
     # 最後にロストしたアイテム（アイテム自動取得が取りに行くもの）。装備したとき・インスタンスが
     # 変わったときに 0 にする。それまでの「アイテム未回収」のラウンドでも取りに行く
     last_lost_item_id: int = 0
+    # 8 Pages・Punished の後に取りに行く元のアイテム（差し替えのないラウンドの Verified Round End で持っていたもの。
+    # 持っていなければ取りに行く予定だったもの）。0 = 分からない
+    origin_item_id: int = 0
+    # 元が決まってから、8 Pages・Punished の開始で持っていた（差し替えて持ち込んだ）アイテムの番号
+    brought_item_ids: list = field(default_factory=list)
+    # ツールが元のアイテムを取りに行って Equip を押したときの、その元の番号（0 = 押していない）。
+    # 違う番号の Equipping を、ツールが押した結果として見分けるため
+    origin_equip_pressed: int = 0
     # Equipping <id> を受けた回数と最後の id（アイテム自動取得が Equip の結果を待つ）
     equip_seen_seq: int = 0
     # 「Player respawned」を受けた回数（Run のリスポーンが押せたかを待つ）
@@ -216,6 +221,5 @@ class WindowState:
     # （-1 = 無し）。焼き芋の霧の自爆はこの間は公開の行まで待つ。待っているラウンドの round_seq が fog_skip_deferred_seq
     fog_early_seq: int = -1
     fog_skip_deferred_seq: int = -1
-    # 主催リスト喪失を知らせたか。ラウンドごとに鳴らさないための抑制
-    list_lost_notified: bool = False
-    list_lost_reason: str = ""      # "host"（主催リスト無し）/ "wishes"（希望無し）
+    # ほかの人がいる（いるか分からない）警告をどのインスタンスで出したか。(instance_seq, instance_id)。None は未だ
+    others_warned_key: tuple | None = None

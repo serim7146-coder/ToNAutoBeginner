@@ -879,8 +879,6 @@ class TestOptimization(unittest.TestCase):
     def setUp(self):
         SharedState.set_hands_free(True)
         self.addCleanup(SharedState.set_hands_free, False)
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         for p in (patch.object(ConnectDB, "register_round"), patch.object(PlaySound, "play_sound")):
             p.start()
             self.addCleanup(p.stop)

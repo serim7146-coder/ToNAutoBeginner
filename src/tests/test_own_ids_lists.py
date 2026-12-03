@@ -715,24 +715,20 @@ class TestTnnl(unittest.TestCase):
         self.assertEqual({k: set(v) for k, v in got.items()}, {SPECIAL: {4003, 4009}, ALT: {1001}, CLASSIC: {4009}})
 
 
-class TestHostListBits(unittest.TestCase):
-    def test_bits_of_135_283_317_175(self):
-        """主催リストのビット列 {135, 283, 317, 175} → 独自の番号。317 は Special/Moon から Punished へ。
-        175 は表に無いので 1 回だけ書いて捨てる"""
-        TerrorIds._reported.discard(("listtool", 175))
+class TestTnlBits(unittest.TestCase):
+    def test_numbers_135_283_317_175(self):
+        """.tnl の {135, 283, 317, 175} → 独自の番号。317 は Special/Moon から Punished へ。
+        175 は表に無いので捨てる"""
+        marks = {"135": 1, "175": 1, "283": 1, "317": 1}
         with tempfile.TemporaryDirectory() as tmp:
-            host = str(Path(tmp) / "host_state.sqlite3")
-            bits = wish_bits({135, 175, 283, 317})
-            write_host_state(host, [[(0, "ひと", {ALT: bits, UNBOUND: bits, SPECIAL: bits})]])
-            with patch.object(DebugLog, "write") as write:
-                keep_on, _meta, wishes = MatchTNL.load_host_state(host)
-                MatchTNL.load_host_state(host)          # 数秒ごとに読む
+            path = Path(tmp) / "a.tnl"
+            path.write_text(json.dumps({"data": {ALT: marks, UNBOUND: marks, SPECIAL: marks}}),
+                            encoding="utf-8")
+            keep_on, _meta = MatchTNL.load_tnl(str(path))
         self.assertEqual(keep_on[ALT], {1001})
         self.assertEqual(keep_on[UNBOUND], {2083})
         self.assertEqual(keep_on[PUNISHED], {4012})
         self.assertNotIn(SPECIAL, keep_on, "Special/Moon に入るのは Moon の枠のものだけ")
-        self.assertEqual(wishes["ひと"][PUNISHED], {4012})
-        self.assertEqual(len([c for c in write.call_args_list if "175" in c.args[0]]), 1, "175 は 1 回だけ書く")
 
 
 class TestFlowStillWorksWithTheSharedListsInTheWindow(unittest.TestCase):

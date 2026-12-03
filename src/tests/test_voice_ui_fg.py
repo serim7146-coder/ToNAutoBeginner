@@ -198,7 +198,7 @@ class TestTheAnnounceRows(unittest.TestCase):
         return [r.winfo_children() for r in self.app._announce_frame.content.pack_slaves()]
 
     def test_a_check_turns_the_voice_off_and_is_saved(self):
-        kids = self._rows()[17]                                 # AFK（待機列が主催リスト喪失の後ろに入った）
+        kids = self._rows()[16]                                 # AFK
         self.assertEqual(kids[1].cget("text"), "AFK")
         with patch.object(self.app, "_schedule_settings_save") as save:
             kids[0].invoke()
@@ -221,8 +221,7 @@ class TestTheAnnounceRows(unittest.TestCase):
 
     def test_the_title_width_fits_the_longest(self):
         widths = {str(k[1].cget("width")) for k in self._rows()}
-        self.assertEqual(widths, {str(mainGUI.display_width("主催リストが取れないとき"))})
-        self.assertEqual(mainGUI.display_width("主催リスト喪失"), 14)
+        self.assertEqual(widths, {str(mainGUI.display_width("Evil Purple Foxy"))})
         self.assertEqual(mainGUI.display_width("8 Pages(速度検知)"), 17)
 
     def test_the_rows_are_tight_and_fit_the_window(self):

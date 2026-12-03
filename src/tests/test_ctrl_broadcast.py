@@ -49,8 +49,7 @@ class TestCtrlBroadcast(unittest.TestCase):
         store = ContinueTable.with_saved_preset(store, D, PRESET, {KEY: [9]})
         ContinueTable.set_current(store)
         ContinueTable.save(store)                       # 保存内容は起動時に読まれる
-        with patch.object(mainGUI.App, "_start_host_save_polling"):
-            self.app = mainGUI.App()
+        self.app = mainGUI.App()
         self.addCleanup(self.app.destroy)
         self.assertGreaterEqual(len(self.app.tabs), 2)
         self.tabs = self.app.tabs

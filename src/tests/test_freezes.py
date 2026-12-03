@@ -14,7 +14,6 @@ class TestRoundFreezeFocus(unittest.TestCase):
     def setUp(self):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         SharedState.round_freeze_reset()
         SharedState.continue_round_reset()
         SharedState.speed_freeze_reset()
@@ -24,7 +23,6 @@ class TestRoundFreezeFocus(unittest.TestCase):
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
         self.addCleanup(self._stats.stop)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.round_freeze_reset)
@@ -196,11 +194,9 @@ class TestContinueFreezeReleaseOnRoundOver(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
         self.addCleanup(self._stats.stop)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.continue_round_reset)
         self.addCleanup(SharedState.set_hands_free, False)
@@ -373,11 +369,9 @@ class TestContinueFreezeIsPerWindow(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
         self.addCleanup(self._stats.stop)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.continue_round_reset)
         self.addCleanup(SharedState.set_hands_free, False)
@@ -785,13 +779,11 @@ class TestContinueRoundFocus(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")
         for name in TestNothingFrozen.EVENTS:
             getattr(SharedState, name).set()
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
         self.addCleanup(self._stats.stop)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.continue_round_reset)
         self.addCleanup(SharedState.set_hands_free, False)
@@ -1307,7 +1299,8 @@ class TestAttendToItemLoss(unittest.TestCase):
         after = src[src.index("    def do_after_round("):]
         after = after[:after.index("\n    def ", 10)]
 
-        self.assertEqual(len(callers), 2, "_show_item_loss と、自動取得で取りに行く前の2か所だけ")
+        # 自動取得で取りに行く前は 3 か所（Begin の後・Begin を押さない回の RoundOver の後・ロビーのリスポーンの後。2026-11-20）
+        self.assertEqual(len(callers), 4, "_show_item_loss と、自動取得で取りに行く前の3か所だけ")
         self.assertIn("self.announce_item_lost_once()", show)
         self.assertIn("if fetch:", after[:after.index("self.announce_item_lost_once()")][-1200:],
                       "自動取得で取りに行くときだけ")
@@ -2184,8 +2177,6 @@ class TestItemLostFreezeEveryWindow(unittest.TestCase):
         SharedState.set_hands_free(False)
         self.addCleanup(SharedState.set_hands_free, False)
         SharedState.set_item_begin_mode(False)
-        SharedState.set_list_source("host")
-        self.addCleanup(SharedState.set_list_source, None)
         self.play = patch.object(PlaySound, "play_sound").start()
         self.front = patch.object(WindowOperator, "borrow_front", return_value=(True, None)).start()
         patch.object(ConnectDB, "register_round").start()
@@ -3411,13 +3402,11 @@ class TestLogMonitorItemLostVoice(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)
-        SharedState.set_list_source("host")   # グループ判定は主催リストが前提
         self._stats_patcher = patch.object(ConnectDB, "register_round")
         self._stats_patcher.start()
 
     def tearDown(self):
         self._stats_patcher.stop()
-        SharedState.set_list_source(None)
         SharedState.set_instance_type(config.INSTANCE_PUBLIC)
         SharedState.continue_round_reset()
         SharedState.set_hands_free(False)

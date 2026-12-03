@@ -12,7 +12,7 @@ VRCHAT_WINDOW_CLASS = "UnityWndClass"
 
 # ── アプリ情報・自動アップデート ──
 # APP_VERSION はリリースごとに上げ、GitHubのリリースタグと一致させること
-APP_VERSION       = "v1.5.1"
+APP_VERSION       = "v1.5.3"
 GITHUB_REPO       = "serim7146-coder/ToNAutoBeginner"
 UPDATE_ASSET_NAME = "ToNAutoBeginner.exe"
 # インストーラー（exe 単体の人はこれで入れ直す。Migration）
@@ -41,37 +41,15 @@ REPORT_TIMEOUT_SEC = 30
 # 統計画面 v1 の手元の保存（RoundStore。DB から取った分と自分が送った分）
 ROUND_STORE_PATH = SETTINGS_PATH.parent / "rounds.sqlite"
 
-# ── ToN ListTool の主催リスト追従 ──
-# ToN ListTool が %APPDATA% に書いている統合リストを読んで続行判定に使う。
-# 参加者の続行希望が変わると数秒で追従する。
-# ToN ListTool 2.13 以降の保存先（SQLite）。これだけを読む。
-# 2.13 より前の host_save.json.gz には対応しない——ディスクに古いものが残って
-# いることがあり、SQLite が一瞬無いだけで何日も前のリストで判定してしまうため
-_LISTTOOL_DIR = os.path.join(os.environ.get("APPDATA", ""), "ToN ListTool")
-# ToN ListTool 2.17 以降は state\・lists\ の下（2026-10-21 の更新で移った）。前の直下は残っていれば読む（GF）
-HOST_STATE_PATH = os.path.join(_LISTTOOL_DIR, "state", "host_state.sqlite3")
-HOST_STATE_LEGACY_PATH = os.path.join(_LISTTOOL_DIR, "host_state.sqlite3")
-# ToN ListTool 2.21.3 以降は、人ごとの続行リストがここに移った（sqlite の wishes は空になる）
-HOST_LOCAL_STATE_PATH = os.path.join(_LISTTOOL_DIR, "state", "host_local_state.bin")
-HOST_LOCAL_STATE_MAGIC = b"LTHS"
-# 主催者自身の続行リスト。host_save の participants には入らないため別に読む
-USER_SAVE_PATH = os.path.join(_LISTTOOL_DIR, "lists", "user_save.json")
-USER_SAVE_LEGACY_PATH = os.path.join(_LISTTOOL_DIR, "user_save.json")
-HOST_SAVE_POLL_SEC = 3.0
-# 外部ツール起動ボタンの「起動中」表示を見直す間隔。
-# 続行リストの供給元判定とは別のループで回す（片方の失敗を巻き込まないため）
+# 外部ツール起動ボタンの「起動中」表示を見直す間隔
 TOOL_LAUNCH_POLL_SEC = 3.0
 # プロセスの一覧（ToolHelp のスナップショット）を取り直す最短の間隔（FO）。この PC（479 プロセス）で 1 回 11ms の CPU。
-# 3 秒ごとの 2 つの見張り（上の 2 つ）が別々に取ると 10 分で 391 回・約 10 秒（1 窓の CPU の 3〜5 割）になっていた。
-# 10 秒に 1 回なら 10 分で 60 回に収まる。主催リストの元（ToN ListTool）は一覧から PID を覚えて生死だけを 3 秒ごとに見るので
-# 落ちた検知は今までどおり 3 秒。遅れるのは「起動した」の検知（ボタンの「起動中」・ListTool が後から立ち上がったとき）だけで、
+# 3 秒ごとに取ると 10 分で 391 回・約 10 秒（1 窓の CPU の 3〜5 割）になっていた。
+# 10 秒に 1 回なら 10 分で 60 回に収まる。遅れるのは外部ツールのボタンの「起動した」の検知だけで、
 # この秒数を超える最初の確認で気づく（確認が 3 秒ごとなので 12 秒おき）
 PROCESS_LIST_MIN_SEC = 10.0
 # 外部ツールのパスは手打ちもできるので、1文字ごとに書かずまとめて保存する
 SETTINGS_SAVE_DEBOUNCE_MS = 500
-# ToN ListTool のプロセス名。動いていなければ host_save は古いものとして捨てる
-# （ツールを閉じてもファイルはディスクに残るため）
-TON_LISTTOOL_PROCESS = "ton_listtool.exe"
 
 # 既定値。GUIで変更でき、settings.json に保存される。
 # 実行時にここを書き換えないこと（プロセス全体に効いてしまう）
@@ -218,6 +196,10 @@ ROUND_START_ITEM_LOSS_ROUNDS = {
     "Punished",
     "8 Pages",
 }
+
+# アイテムを持ち込んで差し替える（開始・ページ取得で必ずロストする）ラウンド。終わった後は、差し替えた
+# アイテムではなく、前に持っていた元のアイテムを取りに行く（LogMonitor._remember_origin_item）
+ITEM_SWAP_ROUNDS = frozenset({"8 Pages", "Punished"})
 
 LATE_ROUND = {
     "Punished",
@@ -564,9 +546,6 @@ BEGIN_SEARCH_BLOCKED_BACK_SEC = 0.3
 # 3〜4秒」としていたのは誤りで、フォールバックが毎ラウンド起きていた時期のログを測り、
 # その遅れを Verified の遅れと読んでいた
 BEGIN_RETRY_WAIT_SEC  = 5.0
-# 主催リストが取れない状態がこれだけ続いたら tnl へ切り替える。プロセスの
-# 見え方・host_save の差し替え・参加者の入れ替えは一瞬だけ起きうる
-HOST_LIST_LOSS_GRACE_SEC = 10.0
 
 # ── 3クラ続行設定 ──────────────────────────────
 DTM_ID   = ReadJson.terror_id("Don't Touch Me", TERRORS)
@@ -609,7 +588,7 @@ YAKIIMO_GROUP_ID  = "grp_005eab93-0bee-4493-9973-252f9ed51461"
 # （GroupRound.GROUP_INSTANCES に入れると自爆が走る）
 EMERALD_CITY_GROUP_ID = "grp_8f8ace13-018b-47e6-a0f3-885831fd9bc8"
 SEER_GROUP_ID = "grp_71fee430-5156-41e0-9623-e36860058af8"
-# 実績・アイテム集会（GT）。Group+・グループオンリーだけ INSTANCE_ACHIEVEMENT（判定・音声・統計＋自動自爆だけ）
+# 実績・アイテム集会（GT）。Group+・グループオンリーだけ INSTANCE_ACHIEVEMENT（判定・音声・統計＋自動自爆・アイテムを落とす・AFK 回避の歩き）
 ACHIEVEMENT_GROUP_ID = "grp_4066ddbc-28e6-4e02-9148-2d5d912f9a4a"
 # private とすべて同じに扱うインスタンス（FD: Seer's Apostle の「グループ（メンバーのみ）」。依頼者 2026-10-15）。
 # 操作（can_operate）・ラウンドの判断・霧の看破。Seer's Apostle でもグループ+・公開・分からないは
@@ -617,11 +596,15 @@ ACHIEVEMENT_GROUP_ID = "grp_4066ddbc-28e6-4e02-9148-2d5d912f9a4a"
 PRIVATE_LIKE_INSTANCES = frozenset({INSTANCE_PRIVATE, INSTANCE_SEER})
 # 判定（続行リスト・続行表・ラウンド指定・Glorbo・Sabotage・自動自爆）を private と同じに通すインスタンス（GT）。
 # PRIVATE_LIKE_INSTANCES に実績・アイテム集会を足したもの。実操作（Begin・入室・アイテム取得・Run リスポーン・
-# チェイス・放置モード・AFK 回避の移動・窓を戻す）と霧の看破は PRIVATE_LIKE_INSTANCES のまま
+# チェイス・放置モード・窓を戻す）と霧の看破は PRIVATE_LIKE_INSTANCES のまま。AFK 回避の歩きは AFK_MOVE_INSTANCES
 JUDGE_LIKE_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_ACHIEVEMENT})
-# 「アイテムを落とす」（死亡・生存で 1 回）を送るインスタンス（HF。依頼者 2026-11-02）: private 相当＋干し芋・焼き芋。
+# AFK 回避の歩き（do_afk_watch の微移動・DTM/Waldo と Glorbo の AFK 解除ループ）を送るインスタンス
+# （依頼者 2026-11-20: 実績・アイテム集会でも AFK 回避の歩きをする）: private 相当＋実績・アイテム集会。
 # 他の実操作は PRIVATE_LIKE_INSTANCES のまま
-DROP_ITEM_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_HOSHIIMO, INSTANCE_YAKIIMO})
+AFK_MOVE_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_ACHIEVEMENT})
+# 「アイテムを落とす」（死亡・生存で 1 回）を送るインスタンス（HF。依頼者 2026-11-02・実績・アイテム集会は 2026-11-20）:
+# private 相当＋干し芋・焼き芋＋実績・アイテム集会。他の実操作は PRIVATE_LIKE_INSTANCES のまま
+DROP_ITEM_INSTANCES = PRIVATE_LIKE_INSTANCES | frozenset({INSTANCE_HOSHIIMO, INSTANCE_YAKIIMO, INSTANCE_ACHIEVEMENT})
 
 
 # ── Variant判定待ち ──
@@ -688,7 +671,7 @@ TON_ENTRY_RECTNESS_MIN    = 0.70   # 長方形らしさ（輪郭の面積 / 外�
 TON_ENTRY_MIN_SIDE_RATIO  = 0.008  # 窓の高さに対する四角の最小辺
 TON_ENTRY_ROW_TOL         = 0.6    # 同じ行とみなす y のずれ（四角の高さ比）
 TON_ENTRY_SIZE_TOL        = 0.25   # 同じ大きさとみなす幅・高さのずれ
-TON_ENTRY_CLICK_SEC       = 0.15   # ボタンを押している長さ
+TON_ENTRY_CLICK_SEC       = 0.04   # ボタンを押している長さ（ItemFetch と同じ。押した後は Tab を押したまま画面が進むのを待つ）
 # Tab を押してからカーソルを置くまで（入室の選択画面・コード欄）。CLICK_TAB_LEAD_SEC（0.03）ではない——
 # あちらは「カーソルを動かさずに押す」ときの、Tab とクリックが同じフレームにならないための待ち。
 # こちらは VRChat が Tab を読んでカーソルを真ん中へ戻し終えるのを待つ必要があり、短いと
@@ -696,6 +679,13 @@ TON_ENTRY_CLICK_SEC       = 0.15   # ボタンを押している長さ
 # FETCH_TAB_SETTLE_SEC と同じ値から始める。重い窓で足りなければここを伸ばす
 TON_ENTRY_TAB_SETTLE_SEC = 0.1
 TON_ENTRY_STEP_FIND_SEC   = 20.0   # 1 画面ぶん、四角が出るのを待つ上限
+# 押した後、Tab を押したまま、押したボタンの組のあたりの画像が変わった（画面が進んだ）かを見る。
+# 左ボタンを離した直後に Tab を離すと、クリックがゲームへ届かない（2026-12-03 実機）
+TON_ENTRY_ADVANCE_TIMEOUT_SEC = 1.0    # 進んだかを見る上限
+TON_ENTRY_ADVANCE_POLL_SEC    = 0.1    # 撮って見る間隔
+TON_ENTRY_CLICK_RETRIES       = 2      # 進まない時の押し直しの上限（1 画面につき。合わせて 3 回押す）
+TON_ENTRY_CHANGE_MIN          = 4.0    # 組の四角の中の画素の差の平均（0〜255）がこれ以上なら「変わった」。実機で調整する
+TON_ENTRY_CHANGE_MARGIN_RATIO = 0.3    # 組の四角を、四角の高さのこの倍だけ広げた範囲を見る
 
 # 選択画面を抜けた後、ロビーのBeginまで移動する量（実測）
 # 入室直後は位置が違うため、ラウンド終了後の BEGIN_FORWARD_SEC とは別の値。
@@ -730,11 +720,16 @@ UTILS_WAIT_SEC           = 3.0
 UTILS_EARLY_SEC          = 2.0
 UTILS_POLL_SEC           = 0.1
 
+# 選択の画面が出た後、最初のボタンを探す前に、OSC で前へ歩く長さ。入室した場所からだと警告の画面のボタンが
+# 18×10 画素ほどで見つからない（視野角 100・窓 1920×1080）。1.0 秒歩くと 33×18 画素で 18 個見つかる（2026-12-04 実機）。
+# 歩いた後は TON_ENTRY_SETTLE_SEC 待つ。歩いた分は戻さない
+TON_ENTRY_APPROACH_FORWARD_SEC = 1.0
+
 TON_ENTRY_PANEL_TIMEOUT  = 180.0  # パネル出現を待つ上限（読み込みが重い）
 TON_ENTRY_POLL_SEC       = 2.0    # パネル確認の間隔
 TON_ENTRY_START_DELAY_SEC = 3.0   # パネル検出後、操作を始めるまでの待ち
-TON_ENTRY_SETTLE_SEC     = 1.0    # 移動後、クリックするまでの待ち
-TON_ENTRY_STEP_WAIT_SEC  = 3.0    # クリック後、次の画面が出るまでの待ち
+TON_ENTRY_SETTLE_SEC     = 1.0    # 移動後、クリックするまでの待ち（前へ歩いた後・Begin へ動いた後）
+TON_ENTRY_STEP_WAIT_SEC  = 1.0    # 画面が進んだと確かめた後、次の画面の描画を待つ長さ
 
 # ── OSC（窓ごとに別ポートを割り当てる） ──
 # VRChatは既定でUDP 9000を掴む。多重起動では --osc= で分けないと競合する。
@@ -906,8 +901,6 @@ DEFAULT_WINDOW_VOLUME_OTHER     = 0
 
 # ── 音声アナウンスファイルパス ──
 VOICE_CONTINUE     = str(resource_path("assets/voice/Continue.mp3"))
-# 主催リストが取れなくなったときのアナウンス。欄を空にすれば鳴らない
-VOICE_LIST_LOST    = str(resource_path("assets/voice/StopAutoSuicide.mp3"))
 VOICE_FOG          = str(resource_path("assets/voice/Fog.mp3"))
 VOICE_ITEM_LOST    = str(resource_path("assets/voice/ItemLost.mp3"))
 VOICE_INTERMISSION = str(resource_path("assets/voice/intermission.mp3"))

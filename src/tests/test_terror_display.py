@@ -7,11 +7,9 @@ class _Case(unittest.TestCase):
         SharedState.set_instance_type(config.INSTANCE_PRIVATE)
         SharedState.set_hands_free(False)
         SharedState.continue_round_reset()
-        SharedState.set_list_source("host")
         self._stats = patch.object(ConnectDB, "register_round")
         self._stats.start()
         self.addCleanup(self._stats.stop)
-        self.addCleanup(SharedState.set_list_source, None)
         self.addCleanup(SharedState.set_instance_type, config.INSTANCE_PUBLIC)
         self.addCleanup(SharedState.set_hands_free, False)
         self.addCleanup(SharedState.continue_round_reset)
@@ -73,7 +71,6 @@ class TestPublicLog(_Case):
     def test_the_decision_line_shows_the_names(self):
         monitor = self._monitor(do_skip=True)
         monitor.st.terror_ids = [50]
-        SharedState.set_list_source(None)
         monitor.keepOn_set = {"Classic/クラシック": {50}}
         with patch.object(LogMonitor.threading, "Thread"), patch.object(PlaySound, "play_sound"):
             monitor._decide_with_keep_on_set("Classic")
