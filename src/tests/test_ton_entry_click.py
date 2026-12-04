@@ -30,6 +30,10 @@ class _Rig:
         self.clock = [0.0]
         self.tab_down = False
         self.arrow = False              # True なら、Tab を押している間、組の四角の中にカーソルの矢印が写る
+        self.recenter = False           # True なら、Tab を押すと VRChat のようにカーソルが窓の真ん中へ戻り、撮影に矢印が写る
+        self.last_shot = None
+        self.group_count = 2
+        self.sleep_locked = []          # (待った秒, そのとき鍵を持っていたか)
         self.screen = 0                 # 今の画面の番号。押して進むたびに増え、撮影の明るさが変わる
         self.clicks = 0
         # n 回目（全体の通し番号。1 から）のクリックで画面が進むか
@@ -58,10 +62,17 @@ class _Rig:
             img = _shot(self.screen * 60)
             if self.arrow and self.tab_down:
                 img[150:250, 150:450] = 200
+            if self.recenter and self.tab_down:
+                # 矢印（255 の 60×60 画素）がカーソルの位置に写る（撮影の座標は窓の左上が原点）
+                cx, cy = self.cursor[0] - ORIGIN[0], self.cursor[1] - ORIGIN[1]
+                img[max(0, cy - 30):max(0, cy + 30), max(0, cx - 30):max(0, cx + 30)] = 255
+            self.last_shot = img
             return img
 
         def press_tab():
             self.tab_down = True
+            if self.recenter:
+                self.cursor = (ORIGIN[0] + 960, ORIGIN[1] + 540)
             self.events.append(("press_tab",))
 
         def release_tab():
@@ -70,6 +81,7 @@ class _Rig:
 
         def sleep(sec=0, *a):
             self.clock[0] += sec
+            self.sleep_locked.append((sec, SharedState._GLOBAL_ACTION_LOCK.locked()))
             self.events.append(("sleep", sec))
 
         fake_time = type(sys)("time_for_test")
@@ -84,7 +96,9 @@ class _Rig:
                 (WindowOperator, "foreground_hwnd", lambda: HWND),
                 (WindowOperator, "cursor_position", lambda: self.cursor),
                 (WindowOperator, "set_cursor_position", set_cursor),
-                (WindowOperator, "borrow_front", lambda h: (True, "loan")),
+                (WindowOperator, "borrow_front",
+                 lambda h: self.events.append(("borrow_front",)) or (True, "loan")),
+                (EntryPanel, "best_group", lambda bgr, height: [{}] * self.group_count),
                 (WindowOperator, "return_front", lambda loan: self.events.append(("return_front",))),
                 (WindowOperator, "press_tab", press_tab),
                 (WindowOperator, "release_tab", release_tab),
@@ -357,19 +371,24 @@ class TestRetries(unittest.TestCase):
         self.assertEqual(config.TON_ENTRY_STEP_WAIT_SEC, 1.0)
 
 
-class TestFindButtonReturnsTheBeforeShot(unittest.TestCase):
-    def test_returns_point_shot_and_box(self):
+class TestFindButton(unittest.TestCase):
+    def test_returns_screen_point_and_box(self):
         rig = _Rig(self)
-        point, shot, box = rig.entry._find_button({"label": "難易度", "expect": 3, "pick": 0})
+        point, box = rig.entry._find_button({"label": "難易度", "expect": 3, "pick": 0}, _shot(0))
         self.assertEqual(point, (10 + ORIGIN[0], 20 + ORIGIN[1]))
-        self.assertEqual(shot.shape, (1080, 1920, 3))
         self.assertEqual(box, BOX)
 
-    def test_the_shot_is_taken_before_tab(self):
+    def test_none_when_not_found_or_no_shot(self):
+        rig = _Rig(self)
+        rig.pick_result = lambda n, expect, index: None
+        self.assertIsNone(rig.entry._find_button({"label": "難易度", "expect": 3, "pick": 0}, _shot(0)))
+        self.assertIsNone(rig.entry._find_button({"label": "難易度", "expect": 3, "pick": 0}, None))
+
+    def test_the_shot_is_taken_after_tab_and_the_corner(self):
         rig = _Rig(self)
         self.assertTrue(rig.entry.run())
         names = rig.names()
-        self.assertLess(names.index("capture"), names.index("press_tab"))
+        self.assertLess(names.index("press_tab"), names.index("capture"), "探す撮影は Tab の後")
 
 
 class TestBaselineIsTakenJustBeforeTheClick(unittest.TestCase):
@@ -432,10 +451,6 @@ def _arrow_shot():
     img = _shot(0)
     img[150:250, 150:450] = 200
     return img
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestApproachWalk(unittest.TestCase):
@@ -521,3 +536,172 @@ class TestApproachWalk(unittest.TestCase):
         self.assertTrue(entry.move("forward", 1.0))
         self.assertEqual(entry._osc.press.call_args[0][:2], ("/input/MoveForward", 1.0))
         entry._osc.stop_all.assert_called()
+
+
+CORNER = (ORIGIN[0] + int(round(1920 * 0.03)), ORIGIN[1] + int(round(1080 * 0.03)))   # 窓の左上から 3% 内側
+BUTTON_AT_CENTER = (960, 540)           # 撮影の座標。LET ME PLAY のボタンが窓の真ん中にある偽の画面
+
+
+def _pick_unless_arrow_covers_button(rig):
+    """ボタンは窓の真ん中。矢印（255）がそこに重なっている撮影では見つからない（偽の探し方）"""
+    def pick(n, expect, index):
+        shot = rig.last_shot
+        if shot is not None and shot[BUTTON_AT_CENTER[1], BUTTON_AT_CENTER[0], 0] == 255:
+            return None
+        return (float(BUTTON_AT_CENTER[0]), float(BUTTON_AT_CENTER[1]))
+    return pick
+
+
+class TestCornerBeforeTheShot(unittest.TestCase):
+    """ボタンを探す撮影の前に、Tab を押してカーソルを窓の隅へ置く（VRChat の矢印がボタンに重ならないように）"""
+
+    def test_value_is_three_percent(self):
+        self.assertEqual(config.TON_ENTRY_CORNER_RATIO, 0.03)
+
+    def test_the_order_is_front_tab_corner_shot_find_place_shot_click(self):
+        rig = _Rig(self)
+        self.assertTrue(rig.entry.run())
+        ev = rig.events
+        front = ev.index(("borrow_front",))
+        tab = ev.index(("press_tab",))
+        corner = ev.index(("set_cursor", CORNER))
+        shot = _index_after(ev, "capture", corner)
+        place = _index_after(ev, "set_cursor", shot)
+        base = _index_after(ev, "capture", place)
+        click = ev.index(("click", config.TON_ENTRY_CLICK_SEC))
+        self.assertLess(front, tab)
+        self.assertLess(tab, corner)
+        self.assertLess(corner, shot)
+        self.assertLess(shot, place, "撮ってから探して、ボタンへ置く")
+        self.assertEqual(ev[place], ("set_cursor", (10 + ORIGIN[0], 20 + ORIGIN[1])))
+        self.assertLess(place, base, "「押す前」の撮影は、ボタンへ置いた後")
+        self.assertLess(base, click)
+        self.assertNotIn(("release_tab",), ev[tab:click], "Tab は押したまま押すところまで続く")
+        self.assertNotIn(("return_front",), ev[front:click], "前面も手放さない")
+
+    def test_every_search_shot_has_the_cursor_in_the_corner_first(self):
+        rig = _Rig(self)
+        rig.advances = lambda n: True
+        self.assertTrue(rig.entry.run())
+        ev = rig.events
+        # 各画面の最初の撮影（探す撮影）の直前の set_cursor は、いつも隅
+        taps = [i for i, e in enumerate(ev) if e == ("press_tab",)]
+        self.assertEqual(len(taps), 4)
+        for tab in taps:
+            first_cursor = _index_after(ev, "set_cursor", tab)
+            self.assertEqual(ev[first_cursor], ("set_cursor", CORNER))
+            self.assertLess(first_cursor, _index_after(ev, "capture", tab))
+
+    def test_the_arrow_in_the_middle_hides_the_button_but_the_corner_shot_finds_it(self):
+        rig = _Rig(self)
+        rig.recenter = True
+        rig.pick_result = _pick_unless_arrow_covers_button(rig)
+        self.assertTrue(rig.entry._with_tab("テスト", lambda: rig.entry._shoot_and_click(
+            {"label": "テスト", "expect": 2, "pick": 1}))[1])
+        # 同じ偽の撮影でも、カーソルを隅へ置かず真ん中のままで撮ると、矢印がボタンに重なって見つからない
+        rig = _Rig(self)
+        rig.recenter = True
+        rig.pick_result = _pick_unless_arrow_covers_button(rig)
+        with patch.object(rig.entry, "_corner_point",
+                          return_value=((ORIGIN[0] + 960, ORIGIN[1] + 540), 1080)):
+            out = rig.entry._with_tab("テスト", lambda: rig.entry._shoot_and_click(
+                {"label": "テスト", "expect": 2, "pick": 1}))
+        self.assertEqual(out[0], "miss")
+
+    def test_run_finds_both_buttons_of_the_last_screen_with_the_corner_shot(self):
+        rig = _Rig(self)
+        rig.recenter = True
+        rig.pick_result = _pick_unless_arrow_covers_button(rig)
+        self.assertTrue(rig.entry.run())
+        self.assertEqual(rig.names().count("click"), 4)
+
+    def test_debug_log_has_the_corner_shot_and_the_count(self):
+        rig = _Rig(self)
+        rig.group_count = 2
+        rig.entry._press_step({"label": "LET ME PLAY", "expect": 2, "pick": 1})
+        line = next(m for m in rig.debug if "隅に置いて撮った" in m)
+        self.assertIn("LET ME PLAY", line)
+        self.assertIn("四角 2 個", line)
+        self.assertIn("見つけた", line)
+
+
+class TestSearchAgainFromTheCorner(unittest.TestCase):
+    def _step(self):
+        return {"label": "LET ME PLAY", "expect": 2, "pick": 1}
+
+    def test_each_search_places_the_cursor_in_the_corner_before_the_shot(self):
+        rig = _Rig(self)
+        rig.pick_result = lambda n, expect, index: (10.0, 20.0) if n >= 4 else None    # 3 回見つからず 4 回目で
+        self.assertEqual(rig.entry._press_step(self._step()), "done")
+        ev = rig.events
+        taps = [i for i, e in enumerate(ev) if e == ("press_tab",)]
+        self.assertEqual(len(taps), 4, "探す回ごとに前面・Tab")
+        for tab in taps:
+            self.assertEqual(ev[_index_after(ev, "set_cursor", tab)], ("set_cursor", CORNER))
+            self.assertLess(_index_after(ev, "set_cursor", tab), _index_after(ev, "capture", tab))
+        self.assertEqual(rig.names().count("click"), 1)
+
+    def test_the_front_and_the_lock_are_released_between_searches(self):
+        rig = _Rig(self)
+        rig.pick_result = lambda n, expect, index: (10.0, 20.0) if n >= 3 else None
+        self.assertEqual(rig.entry._press_step(self._step()), "done")
+        self.assertEqual(rig.names().count("borrow_front"), 3)
+        self.assertEqual(rig.names().count("release_tab"), 3)
+        self.assertEqual(rig.names().count("return_front"), 3)
+        waits = [locked for sec, locked in rig.sleep_locked if sec == config.TON_ENTRY_POLL_SEC]
+        self.assertEqual(len(waits), 2)
+        self.assertFalse(any(waits), "探し直しの待ちの間は鍵を持たない")
+        # 見つからなかった回は Tab を離してから待つ
+        ev = rig.events
+        wait = ev.index(("sleep", config.TON_ENTRY_POLL_SEC))
+        self.assertIn(("release_tab",), ev[:wait])
+        self.assertIn(("return_front",), ev[:wait])
+
+    def test_gives_up_after_the_find_seconds_with_numbers_in_debug_log(self):
+        rig = _Rig(self)
+        rig.pick_result = lambda n, expect, index: None
+        with patch.object(config, "TON_ENTRY_STEP_FIND_SEC", 5.0):
+            self.assertEqual(rig.entry._press_step(self._step()), "missing")
+        self.assertEqual(rig.names().count("click"), 0)
+        self.assertEqual(rig.names().count("press_tab"), 3, "5 秒を 2 秒ごと（0・2・4 秒）")
+        self.assertEqual(rig.names().count("release_tab"), 3)
+        line = next(m for m in rig.debug if "見つからない・" in m)
+        self.assertIn("隅に置いて撮った（3 回）", line)
+        self.assertIn("期待 2", line)
+
+    def test_stops_while_waiting_when_cancelled(self):
+        rig = _Rig(self)
+        rig.pick_result = lambda n, expect, index: (rig.running.__setitem__(0, False), None)[1]
+        self.assertEqual(rig.entry._press_step(self._step()), "failed")
+        self.assertEqual(rig.names().count("release_tab"), 1)
+
+
+class TestFrontCount(unittest.TestCase):
+    def test_one_front_per_screen_when_found_at_once(self):
+        """探す・押す・確かめるは 1 回の前面の中。前面にする回数は画面の数のまま"""
+        rig = _Rig(self)
+        self.assertTrue(rig.entry.run())
+        self.assertEqual(rig.names().count("borrow_front"), 4)
+        self.assertEqual(rig.names().count("press_tab"), 4)
+        self.assertEqual(rig.names().count("release_tab"), 4)
+        self.assertEqual(rig.names().count("return_front"), 4)
+
+    def test_a_retry_click_does_not_borrow_the_front_again(self):
+        rig = _Rig(self)
+        rig.advances = lambda n: n != 1
+        self.assertTrue(rig.entry.run())
+        self.assertEqual(rig.names().count("click"), 5)
+        self.assertEqual(rig.names().count("borrow_front"), 4)
+
+    def test_press_step_results(self):
+        rig = _Rig(self)
+        rig.advances = lambda n: False
+        self.assertEqual(rig.entry._press_step({"label": "音楽", "expect": 2, "pick": 1}), "failed")
+        rig = _Rig(self)
+        with patch.object(WindowOperator, "borrow_front", return_value=(False, None)):
+            self.assertEqual(rig.entry._press_step({"label": "音楽", "expect": 2, "pick": 1}), "failed")
+        self.assertTrue(any("フォーカス取得失敗" in m for m in rig.logs))
+
+
+if __name__ == "__main__":
+    unittest.main()
