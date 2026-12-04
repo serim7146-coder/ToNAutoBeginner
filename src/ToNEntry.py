@@ -258,6 +258,8 @@ class ToNEntry:
         if not self._place_cursor(point):
             DebugLog.write(f"[入室操作] {label}: カーソルを隅へ置けない")
             return ("miss", None, height)
+        if config.TON_ENTRY_CORNER_SETTLE_SEC > 0:
+            time.sleep(config.TON_ENTRY_CORNER_SETTLE_SEC)
         bgr = self._shot_or(None)
         found = self._find_button(step, bgr)
         count = len(EntryPanel.best_group(bgr, height)) if bgr is not None else 0
