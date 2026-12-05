@@ -66,8 +66,7 @@ class TestToNEntry(unittest.TestCase):
         slept = []
         with patch.object(entry, "wait_for_panel", return_value=True), \
              patch.object(entry, "move", return_value=True), \
-             patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
-             patch.object(entry, "_click_point", return_value=True), \
+             patch.object(entry, "_press_step", return_value="done"), \
              patch.object(entry._osc, "stop_all"), \
              patch.object(ToNEntry.time, "sleep", side_effect=slept.append):
             entry.run()
@@ -79,18 +78,15 @@ class TestToNEntry(unittest.TestCase):
         with patch.object(entry, "wait_for_panel", return_value=True), \
              patch.object(entry, "move",
                           side_effect=lambda d, sec: actions.append(("move", d)) or True), \
-             patch.object(entry, "_find_button",
-                          side_effect=lambda step: actions.append(("find", step["label"])) or ((10, 20), None, None)), \
-             patch.object(entry, "_click_point",
-                          side_effect=lambda point, label, before, box: actions.append(("click", label)) or True), \
+             patch.object(entry, "_press_step",
+                          side_effect=lambda step: actions.append(("step", step["label"])) or "done"), \
              patch.object(entry._osc, "stop_all"), \
              patch.object(ToNEntry.time, "sleep"):
             self.assertTrue(entry.run())
         # 設定から期待値を組み立てる（手順は調整で変わるため直書きしない）
         expected = [("move", "forward")]            # 最初のボタンを探す前に前へ歩く
         for step in config.TON_ENTRY_STEPS:
-            expected.append(("find", step["label"]))
-            expected.append(("click", step["label"]))
+            expected.append(("step", step["label"]))
         self.assertEqual(actions, expected)
 
     def test_run_stops_when_cancelled(self):
@@ -108,8 +104,7 @@ class TestToNEntry(unittest.TestCase):
         entry = self._entry()
         with patch.object(entry, "wait_for_panel", return_value=True), \
              patch.object(entry, "move", return_value=True), \
-             patch.object(entry, "_find_button", return_value=((10, 20), None, None)), \
-             patch.object(entry, "_click_point", return_value=False), \
+             patch.object(entry, "_press_step", return_value="failed"), \
              patch.object(entry._osc, "stop_all") as mock_stop, \
              patch.object(ToNEntry.time, "sleep"):
             self.assertFalse(entry.run())
